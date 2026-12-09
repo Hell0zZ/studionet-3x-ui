@@ -1,0 +1,230 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/miekg/dns"
+	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/infra/conf"
+	_ "github.com/xtls/xray-core/transport/internet/reality"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+var providers = map[string]string{"quad9": "dns.quad9.net", "google": "dns.google", "cloudflare": "cloudflare-dns.com"}
+var bootstrap = map[string]string{"quad9": "9.9.9.9", "google": "8.8.8.8", "cloudflare": "1.1.1.1"}
+
+// Use a client-only Xray instance. No listeners, fallback dialer or system proxy.
+func studioClient(c RelayResult, provider string) (*http.Client, func(), error) {
+	ob := map[string]any{"protocol": "vless", "settings": map[string]any{"vnext": []any{map[string]any{"address": "127.0.0.1", "port": c.Port, "users": []any{map[string]any{"id": c.UUID, "encryption": "none", "flow": "xtls-rprx-vision"}}}}}, "streamSettings": map[string]any{"network": "tcp", "security": "reality", "realitySettings": map[string]any{"serverName": c.SNI, "publicKey": c.PublicKey, "shortId": c.ShortID, "fingerprint": "chrome"}}}
+	raw, _ := json.Marshal(map[string]any{"log": map[string]string{"loglevel": "none"}, "outbounds": []any{ob}})
+	var cfg conf.Config
+	if json.Unmarshal(raw, &cfg) != nil {
+		return nil, nil, errStudio
+	}
+	built, e := cfg.Build()
+	if e != nil {
+		return nil, nil, e
+	}
+	x, e := core.New(built)
+	if e != nil {
+		return nil, nil, e
+	}
+	if e = x.Start(); e != nil {
+		x.Close()
+		return nil, nil, e
+	}
+	tr := &http.Transport{DisableKeepAlives: true, TLSHandshakeTimeout: 8 * time.Second, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, e := net.SplitHostPort(addr)
+		if e != nil || port != "443" {
+			return nil, errStudio
+		}
+		if host == providers[provider] {
+			host = bootstrap[provider]
+		}
+		return core.Dial(ctx, x, xnet.TCPDestination(xnet.ParseAddress(host), 443))
+	}}
+	return &http.Client{Transport: tr, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, func() { tr.CloseIdleConnections(); x.Close() }, nil
+}
+func probeRead(ctx context.Context, c *http.Client, url string, body []byte) ([]byte, error) {
+	method := "GET"
+	if body != nil {
+		method = "POST"
+	}
+	r, e := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
+	if e != nil {
+		return nil, e
+	}
+	if body != nil {
+		r.Header.Set("Content-Type", "application/dns-message")
+		r.Header.Set("Accept", "application/dns-message")
+	}
+	res, e := c.Do(r)
+	if e != nil {
+		return nil, e
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return nil, errStudio
+	}
+	return io.ReadAll(io.LimitReader(res.Body, 65536))
+}
+func observedResolver(q *dns.Msg, raw []byte) (string, string) {
+	var a dns.Msg
+	if a.Unpack(raw) != nil || !a.Response || a.Truncated || a.Id != q.Id || a.Rcode != dns.RcodeSuccess || len(a.Question) != 1 || a.Question[0] != q.Question[0] {
+		return "", ""
+	}
+	for _, rr := range a.Answer {
+		t, ok := rr.(*dns.TXT)
+		if !ok || t.Hdr.Name != q.Question[0].Name {
+			continue
+		}
+		s := strings.Join(t.Txt, "")
+		if !strings.HasPrefix(s, "FROM: ") {
+			continue
+		}
+		ip, _, ok := strings.Cut(strings.TrimPrefix(s, "FROM: "), "#")
+		cc := s[strings.LastIndex(s, ",")+1:]
+		cc = strings.TrimSpace(cc)
+		if ok && net.ParseIP(ip) != nil && countryPattern.MatchString(cc) {
+			return ip, cc
+		}
+	}
+	return "", ""
+}
+func measureStudio(ctx context.Context, n studioItem) (o Observation) {
+	start := time.Now()
+	o.Fingerprint = n.fp
+	o.Failure = "入口握手或出口检测失败"
+	defer func() {
+		o.Checked = time.Now().UTC().Format(time.RFC3339)
+		o.Millis = int(time.Since(start).Milliseconds())
+	}()
+	c, closeClient, e := studioClient(n.credentials, n.DNS.Provider)
+	if e != nil {
+		return
+	}
+	defer closeClient()
+	return probeEndpoints(ctx, c, n, &o)
+}
+func probeEndpoints(ctx context.Context, c *http.Client, n studioItem, o *Observation) Observation {
+	raw, e := probeRead(ctx, c, "https://1.1.1.1/cdn-cgi/trace", nil)
+	if e != nil {
+		return *o
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		k, v, _ := strings.Cut(line, "=")
+		if k == "ip" && net.ParseIP(v) != nil {
+			o.IP = v
+		}
+	}
+	if o.IP == "" {
+		o.Failure = "未获取到出口 IP"
+		return *o
+	}
+	var b [4]byte
+	rand.Read(b[:])
+	host := hex.EncodeToString(b[:]) + ".test.dnscheck.tools."
+	q := new(dns.Msg)
+	q.SetQuestion(host, dns.TypeTXT)
+	wire, _ := q.Pack()
+	o.Evidence = host
+	o.Failure = "DoH 查询失败"
+	raw, e = probeRead(ctx, c, "https://"+providers[n.DNS.Provider]+"/dns-query", wire)
+	if e != nil {
+		return *o
+	}
+	o.Resolver, o.ResolverCountry = observedResolver(q, raw)
+	o.Failure = ""
+	if o.Resolver == "" {
+		o.Failure = "递归解析器待核验"
+	} else if n.DNS.Strict && n.Country != "" && n.Country != o.ResolverCountry {
+		o.Failure = "DNS 解析器国家与所选国家不同"
+	}
+	return *o
+}
+
+// Only explicit panel requests enter this queue. It is never restored on boot.
+var manualProbes sync.Map
+var studioJobs sync.Mutex
+var studioNextRepair time.Time // protected by studioJobs
+
+func StudioSweep(ctx context.Context) {
+	if !studioJobs.TryLock() {
+		return
+	}
+	defer studioJobs.Unlock()
+
+	if !new(XrayService).IsXrayRunning() {
+		return
+	}
+	var owners []int
+	if studioDB().Model(&model.Inbound{}).Distinct("user_id").Where("tag LIKE ? OR tag IN ?", "in-relay-%", []string{"in-server-direct", "in-hk-direct"}).Pluck("user_id", &owners).Error != nil {
+		return
+	}
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 4)
+	for _, owner := range owners {
+		v, e := StudioAdmin(owner, StudioRequest{})
+		if e != nil {
+			continue
+		}
+		for _, n := range v.Nodes {
+			if n.Health == "offline" && v.Running && time.Now().After(studioNextRepair) {
+				// Queue through the panel restart coordinator. It compares configs and leaves unchanged cores alone.
+				studioNextRepair = time.Now().Add(5 * time.Minute)
+				new(XrayService).SetToNeedRestart()
+			}
+			if !n.Checking {
+				continue
+			}
+			if n.Health != "ready" || n.credentials.UUID == "" {
+				manualProbes.Delete(n.ID)
+				continue
+			}
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				wg.Wait()
+				return
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer manualProbes.Delete(n.ID)
+				defer func() { <-slots }()
+				child, cancel := context.WithTimeout(ctx, 22*time.Second)
+				defer cancel()
+				o := measureStudio(child, n)
+				if ctx.Err() == nil {
+					storeObservation(owner, n, o)
+				}
+			}()
+		}
+	}
+	wg.Wait()
+}
+func storeObservation(owner int, n studioItem, o Observation) error {
+	studioLock.Lock()
+	defer studioLock.Unlock()
+	db := studioDB()
+	p, e := getProfile(db, owner)
+	if e != nil {
+		return e
+	}
+	l := p.Lines[n.key]
+	if l == nil || l.ID != n.ID || l.Country != n.Country || p.policy(l) != n.DNS {
+		return errStudio
+	}
+	l.Observation = o
+	return saveProfile(db, owner, p)
+}

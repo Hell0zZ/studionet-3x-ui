@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "complete": true,
+  "server_id": "a8a00568-cb8c-4fee-9461-00c6e8628e93",
+  "revision": "e1e00c69ca4126f6bd4f72cfc48508e8bb83cbd1152d0eaa78dd045358685d30",
+  "generated_at": "2026-12-09T13:00:00Z",
+  "expires_at": "2026-12-09T13:30:00Z",
+  "nodes": [
+    {
+      "node_id": "fd5e65b3-3faf-4548-8113-d2ce134567ef",
+      "name": "MY-01",
+      "type": "residential",
+      "country": "MY",
+      "exit_ip": "192.0.2.20",
+      "checked_at": "2026-12-09T12:59:00Z",
+      "enabled": true,
+      "health": "ready",
+      "dns": {
+        "provider": "quad9",
+        "strict": true
+      },
+      "connection": {
+        "server": "edge.example.org",
+        "port": 443,
+        "uuid": "23610132-b426-4a09-87a8-13dc5a5882df",
+        "sni": "www.intel.com",
+        "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE",
+        "short_id": "0123456789abcdef",
+        "protocol": "vless",
+        "transport": "tcp",
+        "security": "reality",
+        "flow": "xtls-rprx-vision",
+        "fingerprint": "chrome",
+        "udp": false
+      }
+    }
+  ],
+  "server_name": "香港服务器01"
+}

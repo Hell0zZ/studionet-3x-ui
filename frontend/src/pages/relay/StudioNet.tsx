@@ -1,0 +1,440 @@
+import { countries, countryName } from './countries';
+import { publicEntry, subscriptionURL } from './address';
+import { useState, useImperativeHandle, type Ref } from 'react';
+import { Alert, Button, Input, Modal, Popconfirm, Select, Space, Tag, Typography } from 'antd';
+import {
+  ApiOutlined,
+  ReloadOutlined,
+  CopyOutlined,
+  CheckOutlined,
+  SettingOutlined,
+} from '@ant-design/icons';
+import { ClipboardManager, HttpUtil } from '@/utils';
+
+type DNS = { provider: string; strict: boolean };
+export type NodeInfo = {
+  node_id: string;
+  type: string;
+  name: string;
+  enabled: boolean;
+  health: string;
+  country: string;
+  exit_ip: string;
+  checked_at: string;
+  dns: DNS;
+  Checking: boolean;
+
+  Resolver: string;
+  ResolverCountry: string;
+  Evidence: string;
+  Failure: string;
+  Millis: number;
+};
+type Grant = {
+  CanCopy: boolean;
+  ID: string;
+  Name: string;
+  Scope: string;
+  Filter: string;
+  Enabled: boolean;
+};
+type View = {
+  PreviewOrigin?: string;
+  ServerName: string;
+  Entry: string;
+  Server: string;
+  Running: boolean;
+  Token: string;
+  Nodes: NodeInfo[];
+  Grants: Grant[];
+};
+export const health: Record<string, string> = {
+  ready: '可用',
+  changed: '出口变更',
+  pending: '待检测',
+  disabled: '已停用',
+  offline: '内核离线',
+  failed: '未通过',
+  unknown: '待核验',
+  stale: '检测过期',
+};
+type EditableNode = Pick<NodeInfo, 'name' | 'type' | 'country' | 'node_id' | 'enabled'>;
+export type NodeEditor = { edit: (n: EditableNode) => void };
+export default function StudioNet({
+  reload,
+  ref,
+}: {
+  reload?: () => Promise<void>;
+  ref?: Ref<NodeEditor>;
+}) {
+  const [open, setOpen] = useState(false),
+    [busy, setBusy] = useState(false);
+  const [view, setView] = useState<View>(),
+    [error, setError] = useState(''),
+    [entry, setEntry] = useState('');
+  const [name, setName] = useState('');
+  const [notice, setNotice] = useState('');
+  const [line, setLine] = useState<EditableNode>(),
+    [country, setCountry] = useState(''),
+    [label, setLabel] = useState('');
+  const [advanced, setAdvanced] = useState(false),
+    [editing, setEditing] = useState(false),
+    [copied, setCopied] = useState('');
+  const url = subscriptionURL(view?.PreviewOrigin || location.origin, window.X_UI_BASE_PATH || '/');
+  const [detected, setDetected] = useState('');
+  async function detect() {
+    const status = await HttpUtil.get<{ publicIP?: { ipv4?: string; ipv6?: string } }>(
+      '/panel/api/server/status',
+      undefined,
+      { silent: true },
+    );
+    const ips = status.obj?.publicIP;
+    return (
+      publicEntry(ips?.ipv4) ||
+      publicEntry(ips?.ipv6) ||
+      publicEntry(location.hostname.replace(/^\[|\]$/g, ''))
+    );
+  }
+  async function run(Action = 'server', fields: Record<string, unknown> = {}) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    const res = await HttpUtil.post<View>(
+      '/panel/api/xray/studio',
+      { Action, ...fields },
+      { silent: true },
+    );
+    if (!res.success || !res.obj) {
+      setBusy(false);
+      setError(res.msg || '读取失败');
+      return;
+    }
+    if (!open && (Action === 'line' || Action === 'delete')) {
+      setLine(undefined);
+      await reload?.();
+      setBusy(false);
+      return;
+    }
+    const auto = res.obj.Entry ? '' : res.obj.PreviewOrigin ? '203.0.113.25' : await detect();
+    setBusy(false);
+    setDetected(auto);
+    setView(res.obj);
+    setName(res.obj.ServerName || '');
+    setCopied('');
+    setEntry(res.obj.Entry || auto);
+    if (Action === 'line' || Action === 'delete') {
+      setLine(undefined);
+      await reload?.();
+    }
+    if (Action === 'rotate') setNotice('链接已重置，请复制新链接并更新所有使用它的软路由。');
+    if (Action === 'saveServer') {
+      setEditing(false);
+      if (view?.ServerName && view.ServerName !== res.obj.ServerName)
+        setNotice('名称已保存，订阅链接不变。下次拉取时会返回新名称。');
+    }
+    if (!res.obj.Token && res.obj.ServerName && Action !== 'server') await run('server');
+  }
+  useImperativeHandle(ref, () => ({ edit }));
+  function edit(n: EditableNode) {
+    setError('');
+    setLine(n);
+    setLabel(n.name);
+    setCountry(n.type === 'server_direct' ? '' : n.country);
+  }
+  const link = url && view?.Token ? url + '#token=' + view.Token : '';
+  const grants = view && (
+    <div className="sn-simple">
+      <Typography.Text type="secondary">
+        每台服务器一个订阅链接，自动同步全部节点，包括服务器直连和以后新增的节点。
+      </Typography.Text>
+      <div className="sn-box">
+        <label htmlFor="sn-name">
+          <strong>本服务器名称</strong>
+        </label>
+        <div className="sn-row">
+          <Input
+            id="sn-name"
+            value={name}
+            maxLength={64}
+            placeholder="例如 香港服务器01"
+            onChange={(e) => setName(e.target.value)}
+          />
+          {(view.Entry || detected) && !editing && (
+            <Button
+              type={name.trim() === view.ServerName ? 'default' : 'primary'}
+              disabled={!name.trim() || name.trim() === view.ServerName}
+              loading={busy}
+              onClick={() => run('saveServer', { Name: name.trim(), Entry: entry })}
+            >
+              {view.ServerName ? '保存名称' : '生成订阅链接'}
+            </Button>
+          )}
+        </div>
+        {detected && !editing && (
+          <Typography.Text type="secondary">
+            已识别服务器公网 IP　{detected}{' '}
+            <Button type="link" size="small" onClick={() => setEditing(true)}>
+              修改
+            </Button>
+          </Typography.Text>
+        )}
+        {(!view.Entry && !detected) || editing ? (
+          <>
+            <label htmlFor="sn-host">服务器公网地址</label>
+            {!view.Entry && !detected && (
+              <Typography.Text type="secondary">
+                暂未识别到公网 IP，请刷新重试，或手动填写服务器地址。
+              </Typography.Text>
+            )}
+            <Input
+              id="sn-host"
+              value={entry}
+              placeholder="公网 IP 或域名，不带端口"
+              onChange={(e) => setEntry(e.target.value.trim())}
+            />
+            <Space>
+              <Button
+                type="primary"
+                loading={busy}
+                disabled={!entry || !name.trim()}
+                onClick={() => run('saveServer', { Name: name.trim(), Entry: entry })}
+              >
+                {view.ServerName ? '保存' : '生成订阅链接'}
+              </Button>
+              {editing && (
+                <Button
+                  onClick={() => {
+                    setEntry(view.Entry || detected);
+                    setEditing(false);
+                  }}
+                >
+                  取消
+                </Button>
+              )}
+            </Space>
+          </>
+        ) : null}
+      </div>
+      {view.PreviewOrigin && (
+        <Typography.Text type="secondary">
+          本地演示 · 公网 IP 和订阅链接均为模拟数据
+        </Typography.Text>
+      )}
+      {view.Token && !url && (
+        <Alert
+          type="warning"
+          showIcon
+          title="请用软路由可访问的 HTTPS 地址打开面板，再复制订阅链接。"
+          description="本机地址仅在当前电脑有效。"
+        />
+      )}
+      {link && (
+        <>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <strong>订阅链接</strong>
+              <Popconfirm
+                title="确认重置订阅链接？"
+                description="旧链接将立即失效，所有软路由都需要换成新链接。"
+                okText="确认重置"
+                cancelText="取消"
+                okButtonProps={{ danger: true }}
+                onConfirm={() => run('rotate', { ID: view.Server })}
+              >
+                <Button
+                  type="text"
+                  size="small"
+                  disabled={busy || editing || name.trim() !== view.ServerName}
+                  icon={<ReloadOutlined aria-hidden />}
+                >
+                  重置链接
+                </Button>
+              </Popconfirm>
+            </div>
+            <div className="sn-row">
+              <Input
+                aria-label="订阅链接"
+                value={link}
+                readOnly
+                onFocus={(e) => e.target.select()}
+              />
+              <Button
+                type="primary"
+                disabled={busy}
+                icon={copied === 'ok' ? <CheckOutlined /> : <CopyOutlined />}
+                onClick={async () =>
+                  setCopied((await ClipboardManager.copyText(link)) ? 'ok' : 'error')
+                }
+              >
+                {copied === 'ok' ? '已复制' : '复制订阅链接'}
+              </Button>
+            </div>
+          </div>
+          {notice && <Alert showIcon type="success" title={notice} />}
+          {copied === 'error' && (
+            <Typography.Text type="danger">请手动选择并复制链接</Typography.Text>
+          )}
+          <Typography.Text type="secondary">
+            将链接粘贴到软路由的「StudioNet 手机管理」。每次拉取都会更新节点名称和出口国家。
+          </Typography.Text>
+          <div>
+            <strong>
+              {view.ServerName} · {view.Nodes.length} 个节点
+            </strong>
+            <div className="sn-row" style={{ flexWrap: 'wrap' }}>
+              {view.Nodes.map((n) => (
+                <Tag key={n.node_id} color={n.health === 'ready' ? 'green' : 'default'}>
+                  {n.name}
+                  {n.type === 'server_direct' ? '' : ' · ' + countryName(n.country)}
+                  {n.health === 'ready' ? '' : ' · ' + health[n.health]}
+                </Tag>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+      <div className="sn-bottom">
+        <Button type="text" icon={<SettingOutlined />} onClick={() => setAdvanced(true)}>
+          高级设置
+        </Button>
+        <Button type="text" loading={busy} icon={<ReloadOutlined />} onClick={() => run()}>
+          刷新
+        </Button>
+      </div>
+    </div>
+  );
+  return (
+    <>
+      <Button
+        icon={<ApiOutlined aria-hidden />}
+        onClick={() => {
+          setAdvanced(false);
+          setEditing(false);
+
+          setName('');
+
+          setOpen(true);
+          void run();
+        }}
+      >
+        订阅管理
+      </Button>
+      <Modal
+        width={advanced ? 1000 : 650}
+        open={open}
+        footer={null}
+        onCancel={() => {
+          setOpen(false);
+          setView(undefined);
+          setLine(undefined);
+        }}
+        title={advanced ? '高级设置' : '服务器订阅'}
+        mask={{ closable: !busy }}
+        keyboard={!busy}
+        closable={!busy}
+        destroyOnHidden
+      >
+        {error && !line && (
+          <Alert
+            type="error"
+            title={error}
+            action={<Button onClick={() => run()}>重新读取</Button>}
+          />
+        )}
+        {!advanced ? (
+          view ? (
+            grants
+          ) : busy ? (
+            '正在读取…'
+          ) : null
+        ) : (
+          <>
+            <Space wrap>
+              <Button onClick={() => setAdvanced(false)}>返回订阅管理</Button>
+              <Tag>{view?.Running ? 'Xray 运行中' : 'Xray 未运行'}</Tag>
+              <Typography.Text type="secondary">{view?.Entry}</Typography.Text>
+              <Button
+                onClick={() => {
+                  setEditing(true);
+                  setAdvanced(false);
+                }}
+              >
+                修改公网地址
+              </Button>
+              {view?.Grants.filter((g) => g.ID !== view.Server).map((g) => (
+                <Popconfirm
+                  key={g.ID}
+                  title="确认停用这个旧版订阅？"
+                  onConfirm={() => run('revoke', { ID: g.ID })}
+                >
+                  <Button danger>移除旧订阅 · {g.Name}</Button>
+                </Popconfirm>
+              ))}
+              <Button loading={busy} onClick={() => run()}>
+                刷新
+              </Button>
+            </Space>
+          </>
+        )}
+      </Modal>
+      <Modal
+        open={!!line}
+        title="编辑节点"
+        okText="保存修改"
+        cancelText="取消"
+        okButtonProps={{
+          disabled:
+            !label.trim() ||
+            (line?.type === 'residential' && !countries.some((c) => c.value === country)),
+        }}
+        confirmLoading={busy}
+        onCancel={() => setLine(undefined)}
+        onOk={() =>
+          run('line', {
+            ID: line?.node_id,
+            Name: label.trim(),
+            Country: country,
+          })
+        }
+      >
+        <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+          {error && <Alert type="error" title={error} />}
+          <label style={{ display: 'grid', gap: 6 }}>
+            节点名称
+            <Input
+              aria-label="节点名称"
+              maxLength={64}
+              placeholder="请输入节点名称"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+            />
+          </label>
+          {line?.type === 'residential' && (
+            <label style={{ display: 'grid', gap: 6 }}>
+              出口国家
+              <Select
+                aria-label="出口国家"
+                placeholder="请选择出口国家"
+                options={countries}
+                showSearch={{ optionFilterProp: 'label' }}
+                value={country || undefined}
+                onChange={setCountry}
+              />
+            </label>
+          )}
+          <Typography.Text type="secondary">
+            保存后，软路由下次拉取订阅时会更新节点名称和出口国家。端口和连接凭据保持不变。
+          </Typography.Text>
+          {!line?.enabled && (
+            <Popconfirm
+              title="删除已停用线路及其专属配置？"
+              onConfirm={() => run('delete', { ID: line?.node_id })}
+            >
+              <Button danger>删除线路</Button>
+            </Popconfirm>
+          )}
+        </Space>
+      </Modal>
+    </>
+  );
+}

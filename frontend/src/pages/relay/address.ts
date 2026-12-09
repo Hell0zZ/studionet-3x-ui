@@ -1,0 +1,46 @@
+// The panel's status endpoint reports the server's address, not the browser's.
+export function publicEntry(ip?: string): string {
+  if (!ip) return '';
+  const value = ip.trim().toLowerCase();
+  if (value.includes(':')) {
+    if (!/^[23][0-9a-f]{3}:[0-9a-f:]+$/.test(value) || value.startsWith('2001:db8:')) return '';
+    try {
+      return new URL('https://[' + value + ']/').hostname.slice(1, -1);
+    } catch {
+      return '';
+    }
+  }
+  const parts = value.split('.');
+  if (parts.length !== 4 || parts.some((p) => !/^(0|[1-9]\d{0,2})$/.test(p) || Number(p) > 255))
+    return '';
+  const [a, b, c] = parts.map(Number);
+  if (
+    !a ||
+    a === 10 ||
+    a === 127 ||
+    a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)))) ||
+    (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+    (a === 203 && b === 0 && c === 113)
+  )
+    return '';
+  return value;
+}
+
+export function subscriptionURL(origin: string, base: string) {
+  const url = new URL(origin);
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  if (
+    url.protocol !== 'https:' ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.startsWith('127.') ||
+    ['[::1]', '[::]', '0.0.0.0'].includes(host)
+  )
+    return '';
+  url.pathname = base.replace(/\/?$/, '/') + 'studionet/v1/nodes';
+  return url.href;
+}

@@ -1,0 +1,86 @@
+export type RelayNode = {
+  label: string;
+  protocol: string;
+  port: number;
+  uuid: string;
+  publicKey: string;
+  shortId: string;
+  sni: string;
+};
+
+export function shareHost(address: string) {
+  const server = address.trim().replace(/^\[|\]$/g, '');
+  if (!server || /[^a-zA-Z0-9.:-]/.test(server)) return null;
+  const host = server.includes(':') ? '[' + server + ']' : server;
+  try {
+    new URL('https://' + host + '/');
+  } catch {
+    return null;
+  }
+  return { host, server };
+}
+export function shareNode(node: RelayNode, address: string) {
+  const addr = shareHost(address);
+  if (!addr) return null;
+  const { host, server } = addr;
+  const { label, port, uuid, sni, shortId, publicKey } = node;
+  const flow = 'xtls-rprx-vision';
+  const params = new URLSearchParams({
+    encryption: 'none',
+    security: 'reality',
+    type: 'tcp',
+    flow,
+    sni,
+    fp: 'chrome',
+    pbk: publicKey,
+    sid: shortId,
+    spx: '/',
+  });
+  const link =
+    'vless://' + uuid + '@' + host + ':' + port + '?' + params + '#' + encodeURIComponent(label);
+  const proxy = {
+    name: label,
+    type: 'vless',
+    server,
+    port,
+    uuid,
+    network: 'tcp',
+    tls: true,
+    flow,
+    servername: sni,
+    'client-fingerprint': 'chrome',
+    'reality-opts': { 'public-key': publicKey, 'short-id': shortId },
+    udp: node.protocol === 'direct',
+  };
+  const group = label === 'PROXY' ? 'RELAY' : 'PROXY';
+  const yaml = [
+    'proxies:',
+    '  - ' + JSON.stringify(proxy),
+    'proxy-groups:',
+    '  - ' + JSON.stringify({ name: group, type: 'select', proxies: [label] }),
+    'rules:',
+    '  - MATCH,' + group,
+    '',
+  ].join('\n');
+  return { link, yaml };
+}
+
+export function mixedLink(
+  node: { username: string; password: string; port: number },
+  address: string,
+  scheme = 'socks5',
+) {
+  const addr = shareHost(address);
+  if (!addr || !node.username || !node.password) return '';
+  return (
+    scheme +
+    '://' +
+    encodeURIComponent(node.username) +
+    ':' +
+    encodeURIComponent(node.password) +
+    '@' +
+    addr.host +
+    ':' +
+    node.port
+  );
+}

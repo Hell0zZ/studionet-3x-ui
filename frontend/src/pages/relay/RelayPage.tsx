@@ -1,0 +1,431 @@
+import {
+  ThunderboltFilled,
+  ApiOutlined,
+  UnorderedListOutlined,
+  PlusOutlined,
+  BranchesOutlined,
+  GlobalOutlined,
+  CloudServerOutlined,
+  CopyOutlined,
+  SafetyCertificateOutlined,
+  SettingOutlined,
+  ReloadOutlined,
+  CheckCircleFilled,
+  LockOutlined,
+  UserOutlined,
+} from '@ant-design/icons';
+import { useState } from 'react';
+import {
+  Alert,
+  Button,
+  Card,
+  Form,
+  Input,
+  InputNumber,
+  Radio,
+  Select,
+  QRCode,
+  Popover,
+  Space,
+  Typography,
+  theme,
+} from 'antd';
+import { countries } from './countries';
+import { HttpUtil } from '@/utils';
+import './relay.css';
+import RelayManager from './RelayManager';
+import StudioNet from './StudioNet';
+import { shareNode, type RelayNode } from './share';
+import { parseProxy } from './parse';
+
+type Result = RelayNode & { port: number; running: boolean };
+
+export default function RelayPage() {
+  const [manage, setManage] = useState(false);
+  const [form] = Form.useForm();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState<Result | null>(null);
+  const { token } = theme.useToken();
+  const label = Form.useWatch('label', form);
+  const host = Form.useWatch('host', form);
+  const port = Form.useWatch('port', form);
+  const protocol = Form.useWatch('protocol', form);
+  const direct = protocol === 'direct';
+  const [server, setServer] = useState(window.location.hostname);
+  const share = result?.uuid ? shareNode(result, server) : null;
+  const [parsed, setParsed] = useState(false);
+  function reset() {
+    form.resetFields();
+    setParsed(false);
+    setResult(null);
+    setError('');
+  }
+  function fill(raw: string) {
+    const proxy = parseProxy(raw);
+    setParsed(Boolean(proxy));
+    form.setFieldsValue(proxy || { host: '', port: null, username: '', password: '' });
+    if (proxy && /^http:\/\//i.test(raw.trim())) form.setFieldValue('protocol', 'http');
+    setError(proxy || !raw ? '' : '无法识别代理，请检查格式及端口。');
+    setResult(null);
+  }
+  async function create(data: Record<string, unknown>) {
+    if (busy) return;
+    setBusy(true);
+    setResult(null);
+    setError('');
+    try {
+      const request = direct
+        ? { protocol: 'direct', inbound: 'vless', label: '服务器直连' }
+        : { ...data, inbound: 'vless' };
+      const msg = await HttpUtil.post<Result>('/panel/api/xray/relay', request, { silent: true });
+      if (!msg.success || !msg.obj) setError(msg.msg || '创建失败');
+      else {
+        setResult({ ...msg.obj, label: String(request.label), protocol: String(request.protocol) });
+        setParsed(false);
+        form.resetFields();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+  const steps = [
+    {
+      icon: <ApiOutlined aria-hidden />,
+      name: '本机入站',
+      value: direct ? '服务器直连' : label || '等待填写标签',
+      detail: '自动分配 TCP 端口',
+    },
+    {
+      icon: <BranchesOutlined aria-hidden />,
+      name: '路由绑定',
+      value: direct ? 'in-server-direct' : label ? 'in-relay-' + label : '按入站标签匹配',
+      detail: direct ? 'direct' : label ? 'relay-' + label : '自动关联专属出站',
+    },
+    {
+      icon: <GlobalOutlined aria-hidden />,
+      name: direct ? '直连出站' : '上游代理',
+      value: direct
+        ? '服务器本机出口'
+        : host
+          ? (host.includes(':') ? '[' + host + ']' : host) + (port ? ':' + port : '')
+          : '等待填写代理地址',
+      detail: direct ? '不经过上游代理' : protocol === 'http' ? 'HTTP' : 'SOCKS5',
+    },
+  ];
+  return (
+    <div
+      className="relay-page"
+      style={
+        {
+          color: token.colorText,
+          '--rl-border': token.colorBorderSecondary,
+          '--rl-muted': token.colorTextSecondary,
+          '--rl-fill': token.colorFillQuaternary,
+          '--rl-blue': token.colorPrimaryText,
+        } as React.CSSProperties
+      }
+    >
+      <div className="rl-bar">
+        <h1>
+          <ThunderboltFilled aria-hidden style={{ color: '#f6b63d' }} />
+          一键中转
+        </h1>
+        <Space wrap>
+          {!manage && <StudioNet />}
+          <Button
+            type="default"
+            icon={manage ? <PlusOutlined aria-hidden /> : <UnorderedListOutlined aria-hidden />}
+            disabled={busy}
+            onClick={() => {
+              setResult(null);
+              setManage(!manage);
+            }}
+          >
+            {manage ? '新建中转' : '节点管理'}
+          </Button>
+          {!manage && (
+            <Button
+              type="text"
+              disabled={busy}
+              icon={<ReloadOutlined aria-hidden />}
+              onClick={reset}
+            >
+              重置
+            </Button>
+          )}
+        </Space>
+      </div>
+      {manage && <RelayManager server={server} setServer={setServer} />}
+      <div className="rl-grid" style={manage ? { display: 'none' } : undefined}>
+        <Card
+          title={
+            <Space>
+              <SettingOutlined aria-hidden />
+              中转配置
+            </Space>
+          }
+        >
+          <Form
+            form={form}
+            layout="vertical"
+            requiredMark={false}
+            onFinish={create}
+            onValuesChange={() => {
+              setResult(null);
+              setError('');
+              setParsed(false);
+            }}
+            initialValues={{ protocol: 'socks' }}
+            disabled={busy}
+            autoComplete="off"
+          >
+            <div className="rl-pair">
+              {direct ? (
+                <Form.Item label="节点名称" htmlFor="direct-name">
+                  <Input id="direct-name" value="服务器直连" readOnly />
+                </Form.Item>
+              ) : (
+                <Form.Item
+                  label="中转标签"
+                  name="label"
+                  rules={[
+                    {
+                      required: true,
+                      pattern: /^[\p{L}\p{N}_.-]{1,64}$/u,
+                      message: '请输入 1 至 64 个文字、数字、点、短横线或下划线',
+                    },
+                  ]}
+                >
+                  <Input placeholder="例如 东京-01" />
+                </Form.Item>
+              )}
+              <Form.Item label="出站方式" name="protocol">
+                <Radio.Group
+                  optionType="button"
+                  buttonStyle="solid"
+                  options={[
+                    { label: 'SOCKS5', value: 'socks' },
+                    { label: 'HTTP', value: 'http' },
+                    { label: '服务器直连', value: 'direct' },
+                  ]}
+                />
+              </Form.Item>
+            </div>
+            {!direct && (
+              <>
+                <div className="rl-import">
+                  <label htmlFor="relay-source">快速导入</label>
+                  <Popover
+                    trigger="click"
+                    placement="bottomRight"
+                    title="支持的代理格式"
+                    content={
+                      <div className="rl-formats">
+                        <code>Host:Port:Username:Password</code>
+                        <code>Username:Password@Host:Port</code>
+                        <code>http://user:pass@host:port</code>
+                      </div>
+                    }
+                  >
+                    <Button type="link" size="small">
+                      查看格式
+                    </Button>
+                  </Popover>
+                </div>
+                <Form.Item className="rl-source">
+                  <Input.Password
+                    id="relay-source"
+                    value=""
+                    prefix={<CopyOutlined aria-hidden />}
+                    autoComplete="new-password"
+                    visibilityToggle={false}
+                    placeholder="粘贴后自动识别地址、端口和账号"
+                    onChange={(e) => fill(e.target.value)}
+                  />
+                </Form.Item>
+                <div className="rl-sub">
+                  代理信息
+                  {parsed && (
+                    <span>
+                      <CheckCircleFilled aria-hidden /> 已解析
+                    </span>
+                  )}
+                </div>
+                <div className="rl-address">
+                  <Form.Item
+                    name="country"
+                    label="出口国家"
+                    rules={[{ required: true, message: '请选择出口国家' }]}
+                  >
+                    <Select
+                      placeholder="请选择出口国家"
+                      options={countries}
+                      showSearch={{ optionFilterProp: 'label' }}
+                    />
+                  </Form.Item>
+                  <Form.Item
+                    label="主机"
+                    name="host"
+                    rules={[{ required: true, message: '请输入主机地址' }]}
+                  >
+                    <Input placeholder="IP 地址或域名" />
+                  </Form.Item>
+                  <Form.Item
+                    label="端口"
+                    name="port"
+                    rules={[
+                      {
+                        required: true,
+                        type: 'integer',
+                        min: 1,
+                        max: 65535,
+                        message: '请输入有效端口',
+                      },
+                    ]}
+                  >
+                    <InputNumber controls={false} placeholder="1–65535" style={{ width: '100%' }} />
+                  </Form.Item>
+                </div>
+                <div className="rl-pair">
+                  <Form.Item
+                    label="用户名"
+                    name="username"
+                    rules={[{ required: true, message: '请输入用户名' }]}
+                  >
+                    <Input prefix={<UserOutlined aria-hidden />} placeholder="代理用户名" />
+                  </Form.Item>
+                  <Form.Item
+                    label="密码"
+                    name="password"
+                    rules={[{ required: true, message: '请输入密码' }]}
+                  >
+                    <Input.Password
+                      prefix={<LockOutlined aria-hidden />}
+                      autoComplete="new-password"
+                      placeholder="代理密码"
+                    />
+                  </Form.Item>
+                </div>
+              </>
+            )}
+            {direct && (
+              <Alert
+                type="info"
+                showIcon
+                title="使用当前服务器的出口 IP，无需填写代理。每台服务器可创建一个直连节点。"
+              />
+            )}
+            {error && <Alert type="error" title={error} showIcon />}
+            <div className="rl-foot">
+              <span>
+                <SafetyCertificateOutlined aria-hidden /> 自动生成独立入站凭据
+              </span>
+              <Button
+                type="primary"
+                htmlType="submit"
+                loading={busy}
+                icon={<ThunderboltFilled aria-hidden />}
+              >
+                创建中转
+              </Button>
+            </div>
+          </Form>
+        </Card>
+        <div className="rl-side">
+          {result ? (
+            <Card
+              title={
+                <Space>
+                  <CheckCircleFilled aria-hidden style={{ color: token.colorSuccess }} />
+                  {result.running ? '中转已创建' : '配置已保存，启动 Xray 后生效'}
+                </Space>
+              }
+            >
+              <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+                <Typography.Text>
+                  {result.label} · VLESS · TCP {result.port}
+                </Typography.Text>
+                <label htmlFor="share-server">服务器公网 IP 或域名</label>
+                <Input
+                  id="share-server"
+                  value={server}
+                  onChange={(e) => setServer(e.target.value)}
+                />
+                {share ? (
+                  <>
+                    <Space wrap>
+                      <Typography.Text copyable={{ text: share.link }}>
+                        复制 VLESS 链接
+                      </Typography.Text>
+                      <Button
+                        download={result.label + '.yaml'}
+                        href={'data:text/yaml;charset=utf-8,' + encodeURIComponent(share.yaml)}
+                      >
+                        下载 Clash YAML
+                      </Button>
+                    </Space>
+                    <details>
+                      <summary style={{ cursor: 'pointer' }}>显示节点二维码</summary>
+                      <QRCode
+                        type="svg"
+                        value={share.link}
+                        size={224}
+                        bgColor="#fff"
+                        color="#111"
+                      />
+                    </details>
+                    <Typography.Text type="secondary">
+                      请确认地址可从公网访问。链接、二维码和配置文件均含连接凭据，请妥善保管。
+                    </Typography.Text>
+                  </>
+                ) : (
+                  <Alert type="warning" title="请输入有效的服务器地址" />
+                )}
+                <Button onClick={() => setResult(null)}>隐藏连接信息</Button>
+              </Space>
+            </Card>
+          ) : (
+            <Card
+              title={
+                <Space>
+                  <BranchesOutlined aria-hidden />
+                  中转路径
+                </Space>
+              }
+              extra={<span className="rl-note">配置预览</span>}
+            >
+              {steps.map((step) => (
+                <div key={step.name} className="rl-step">
+                  <div className="rl-node">{step.icon}</div>
+                  <div>
+                    <div className="rl-note">{step.name}</div>
+                    <strong>{step.value}</strong>
+                    <div className="rl-note">{step.detail}</div>
+                  </div>
+                </div>
+              ))}
+            </Card>
+          )}
+          <Card size="small">
+            <div className="rl-tip">
+              <CloudServerOutlined aria-hidden />
+              <div>
+                <b>连接说明</b>
+                <p>
+                  {direct
+                    ? '直接使用当前服务器的出口 IP。'
+                    : '通过上游代理访问，网站通常看到代理的出口 IP。'}
+                </p>
+                <p>
+                  请放行对应 TCP 端口。如需手动检查出口和 DNS，请在「订阅管理 → 高级设置 →
+                  线路检测」查看结果。
+                </p>
+              </div>
+            </div>
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
+}

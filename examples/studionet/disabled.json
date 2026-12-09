@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "complete": true,
+  "server_id": "a8a00568-cb8c-4fee-9461-00c6e8628e93",
+  "revision": "494917186df78ea947c3722903cd861ecbfa10d75e2f9de37c1ea61a11b7bdbf",
+  "generated_at": "2026-12-09T13:00:00Z",
+  "expires_at": "2026-12-09T13:30:00Z",
+  "nodes": [
+    {
+      "node_id": "fd5e65b3-3faf-4548-8113-d2ce134567ef",
+      "name": "MY-01",
+      "type": "residential",
+      "country": "MY",
+      "exit_ip": "192.0.2.20",
+      "checked_at": "2026-12-09T12:59:00Z",
+      "enabled": false,
+      "health": "disabled",
+      "dns": {
+        "provider": "quad9",
+        "strict": true
+      }
+    }
+  ],
+  "server_name": "香港服务器01"
+}

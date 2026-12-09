@@ -1,0 +1,32 @@
+FROM --platform=$BUILDPLATFORM node:26-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS ui
+WORKDIR /src/frontend
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend/ ./
+COPY internal/web/translation /src/internal/web/translation
+RUN npm run build
+
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
+ARG TARGETARCH
+RUN apk add --no-cache build-base curl unzip
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download && go mod verify
+COPY . .
+COPY --from=ui /src/internal/web/dist ./internal/web/dist
+RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=1 go build -mod=readonly -trimpath -ldflags="-w -s" -o /out/x-ui .
+RUN set -eu; case "$TARGETARCH" in \
+ amd64) arch=64; hash=b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82;; \
+ arm64) arch=arm64-v8a; hash=64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be;; \
+ *) exit 1;; esac; \
+ curl --retry 3 -fsSL "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-$arch.zip" -o /tmp/x.zip; \
+ echo "$hash  /tmp/x.zip" | sha256sum -c -; \
+ mkdir /out/bin; cd /out/bin; unzip /tmp/x.zip xray geoip.dat geosite.dat; \
+ mv xray "xray-linux-$TARGETARCH"; chmod 755 "xray-linux-$TARGETARCH"; "./xray-linux-$TARGETARCH" version
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+RUN apk add --no-cache ca-certificates tzdata openssl
+WORKDIR /app
+ENV XUI_IN_DOCKER=true XUI_MAIN_FOLDER=/app XUI_DB_FOLDER=/etc/x-ui
+COPY --from=build /out/ /app/
+COPY internal/web/translation /app/internal/web/translation
+ENTRYPOINT ["/app/x-ui"]
