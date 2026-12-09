@@ -14,8 +14,14 @@ import {
   LockOutlined,
   UserOutlined,
 } from '@ant-design/icons';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useTheme } from '@/hooks/useTheme';
+import AppSidebar from '@/layouts/AppSidebar';
+import { setMessageInstance } from '@/utils/messageBus';
 import {
+  ConfigProvider,
+  Layout,
+  message,
   Alert,
   Button,
   Card,
@@ -41,6 +47,31 @@ import { parseProxy } from './parse';
 type Result = RelayNode & { port: number; running: boolean };
 
 export default function RelayPage() {
+  const { isDark, isUltra, antdThemeConfig } = useTheme();
+  const [api, holder] = message.useMessage();
+  useEffect(() => {
+    setMessageInstance(api);
+  }, [api]);
+  return (
+    <ConfigProvider theme={antdThemeConfig}>
+      {holder}
+      <Layout
+        className={['relay-shell', isDark && 'is-dark', isUltra && 'is-ultra']
+          .filter(Boolean)
+          .join(' ')}
+      >
+        <AppSidebar />
+        <Layout className="content-shell">
+          <Layout.Content id="content-layout" className="content-area">
+            <RelayContent />
+          </Layout.Content>
+        </Layout>
+      </Layout>
+    </ConfigProvider>
+  );
+}
+
+export function RelayContent() {
   const [manage, setManage] = useState(false);
   const [form] = Form.useForm();
   const [busy, setBusy] = useState(false);
@@ -417,10 +448,7 @@ export default function RelayPage() {
                     ? '直接使用当前服务器的出口 IP。'
                     : '通过上游代理访问，网站通常看到代理的出口 IP。'}
                 </p>
-                <p>
-                  请放行对应 TCP 端口。如需手动检查出口和 DNS，请在「订阅管理 → 高级设置 →
-                  线路检测」查看结果。
-                </p>
+                <p>请放行对应 TCP 端口。在「节点管理」中可检测出口 IP 和 DNS。</p>
               </div>
             </div>
           </Card>

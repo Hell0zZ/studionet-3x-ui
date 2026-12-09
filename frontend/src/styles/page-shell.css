@@ -1,6 +1,7 @@
 .index-page,
 .clients-page,
 .inbounds-page,
+.relay-shell,
 .xray-page,
 .settings-page,
 .nodes-page,
@@ -16,6 +17,7 @@
 .index-page.is-dark,
 .clients-page.is-dark,
 .inbounds-page.is-dark,
+.relay-shell.is-dark,
 .xray-page.is-dark,
 .settings-page.is-dark,
 .nodes-page.is-dark,
@@ -29,6 +31,7 @@
 .index-page.is-dark.is-ultra,
 .clients-page.is-dark.is-ultra,
 .inbounds-page.is-dark.is-ultra,
+.relay-shell.is-dark.is-ultra,
 .xray-page.is-dark.is-ultra,
 .settings-page.is-dark.is-ultra,
 .nodes-page.is-dark.is-ultra,
@@ -45,7 +48,9 @@
 .clients-page .ant-layout-content,
 .inbounds-page .ant-layout,
 .inbounds-page .ant-layout-content,
+.relay-shell .ant-layout,
 .xray-page .ant-layout,
+.relay-shell .ant-layout-content,
 .xray-page .ant-layout-content,
 .settings-page .ant-layout,
 .settings-page .ant-layout-content,
@@ -61,6 +66,7 @@
 .index-page .content-shell,
 .clients-page .content-shell,
 .inbounds-page .content-shell,
+.relay-shell .content-shell,
 .xray-page .content-shell,
 .settings-page .content-shell,
 .nodes-page .content-shell,
@@ -72,6 +78,7 @@
 .index-page .content-area,
 .clients-page .content-area,
 .inbounds-page .content-area,
+.relay-shell .content-area,
 .xray-page .content-area,
 .settings-page .content-area,
 .nodes-page .content-area,
@@ -90,6 +97,7 @@
     padding: 60px 8px 8px;
   }
 
+  .relay-shell .content-area,
   .xray-page .content-area,
   .settings-page .content-area {
     padding: 60px 12px 12px;

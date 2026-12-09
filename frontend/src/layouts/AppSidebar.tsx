@@ -142,9 +142,10 @@ function ThemeCycleButton({
   );
 }
 
-function readSidebarPinned() {
+function readSidebarPinned(defaultPinned: boolean) {
   try {
-    return localStorage.getItem(SIDEBAR_PINNED_KEY) === 'true';
+    const stored = localStorage.getItem(SIDEBAR_PINNED_KEY);
+    return stored === null ? defaultPinned : stored === 'true';
   } catch {
     return false;
   }
@@ -167,7 +168,7 @@ export default function AppSidebar() {
   const showSubBalancers = !!allSetting.subJsonEnable;
 
   const [hovered, setHovered] = useState(() => hoveredAcrossRemounts);
-  const [pinned, setPinned] = useState(readSidebarPinned);
+  const [pinned, setPinned] = useState(() => readSidebarPinned(pathname === '/relay'));
   const [drawerOpen, setDrawerOpen] = useState(false);
   const railCollapsed = !hovered && !pinned;
   const railStyle = useMemo(

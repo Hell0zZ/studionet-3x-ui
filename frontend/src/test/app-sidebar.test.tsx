@@ -2,6 +2,7 @@ import { act, fireEvent, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, test, vi } from 'vitest';
 
+import RelayPage from '@/pages/relay/RelayPage';
 import AppSidebar from '@/layouts/AppSidebar';
 import { renderWithProviders } from './test-utils';
 
@@ -73,4 +74,16 @@ test('labels the palette shortcut with the modifier the platform actually uses',
   const view = await renderSidebar();
   const chip = view.container.querySelector('.sidebar-command-kbd');
   expect(chip?.textContent).toBe('CtrlK');
+});
+
+test('relay route mounts the official sidebar and themed panel shell', async () => {
+  localStorage.setItem('theme-mode', 'dark');
+  const { container } = renderWithProviders(
+    <MemoryRouter initialEntries={['/relay']}>
+      <RelayPage />
+    </MemoryRouter>,
+  );
+  await act(async () => {});
+  expect(container.querySelector('.relay-shell.is-dark .ant-sidebar.sidebar-pinned')).toBeTruthy();
+  expect(container.querySelector('.content-shell .content-area .relay-page')).toBeTruthy();
 });

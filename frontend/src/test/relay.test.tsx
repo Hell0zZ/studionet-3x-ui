@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import RelayPage from '@/pages/relay/RelayPage';
+import { RelayContent as RelayPage } from '@/pages/relay/RelayPage';
 import { HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
 
@@ -211,36 +211,32 @@ it('prefills the server status IP and keeps an explicitly entered hostname', asy
 });
 
 it('checks a node or all nodes only on request and keeps DNS mismatches enabled', async () => {
-  const get = vi
-    .spyOn(HttpUtil, 'get')
-    .mockResolvedValue(
-      new Msg(true, '', [
+  const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(
+    new Msg(true, '', [
+      {
+        node_id: 'abc',
+        id: 1,
+        label: '测试线路',
+        country: 'MY',
+        enabled: true,
+        inbound: 'vless',
+        protocol: 'socks',
+      },
+    ]),
+  );
+  const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(
+    new Msg(true, '', {
+      Nodes: [
         {
           node_id: 'abc',
-          id: 1,
-          label: '测试线路',
-          country: 'MY',
-          enabled: true,
-          inbound: 'vless',
-          protocol: 'socks',
+          health: 'ready',
+          checked_at: '2026-01-01T00:00:00Z',
+          Failure: 'DNS 解析器国家与所选国家不同',
+          ResolverCountry: 'TH',
         },
-      ]),
-    );
-  const post = vi
-    .spyOn(HttpUtil, 'post')
-    .mockResolvedValue(
-      new Msg(true, '', {
-        Nodes: [
-          {
-            node_id: 'abc',
-            health: 'ready',
-            checked_at: '2026-01-01T00:00:00Z',
-            Failure: 'DNS 解析器国家与所选国家不同',
-            ResolverCountry: 'TH',
-          },
-        ],
-      }),
-    );
+      ],
+    }),
+  );
   renderWithProviders(<RelayPage />);
   fireEvent.click(screen.getByRole('button', { name: '节点管理' }));
   await screen.findByText('DNS 国家不符');
