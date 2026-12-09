@@ -9,7 +9,7 @@
 在 root shell 运行以下命令，脚本按 CPU 架构下载固定版本镜像包并校验 SHA256。
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Hell0zZ/studionet-3x-ui/v2026.12.10-rc4/quick-install.sh -o /root/studionet-rc4-install.sh && sh /root/studionet-rc4-install.sh
+curl -fsSL https://raw.githubusercontent.com/Hell0zZ/studionet-3x-ui/v2026.12.10-rc5/quick-install.sh -o /root/studionet-rc5-install.sh && sh /root/studionet-rc5-install.sh
 ```
 
 安装完成后直接打开显示的 HTTP 链接，用生成的用户名和密码登录。HTTP 会明文传输密码、授权和节点信息，建议在可信网络使用或启用 HTTPS。可在服务器执行 `cat /opt/studionet/first-login` 查看初始信息。请勿公开。

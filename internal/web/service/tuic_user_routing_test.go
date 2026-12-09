@@ -16,7 +16,6 @@ import (
 	"github.com/quic-go/quic-go"
 	_ "github.com/xtls/xray-core/app/commander"
 	_ "github.com/xtls/xray-core/app/dispatcher"
-	_ "github.com/xtls/xray-core/app/proxyman/inbound"
 	_ "github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/stats"

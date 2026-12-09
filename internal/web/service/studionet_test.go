@@ -285,7 +285,15 @@ func TestStudioVisionPath(t *testing.T) {
 	tlsTarget.EnableHTTP2 = true
 	tlsTarget.StartTLS()
 	defer tlsTarget.Close()
-	marker := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ip=192.0.2.1\nloc=MY\n") }))
+	marker := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 {
+			w.WriteHeader(http.StatusHTTPVersionNotSupported)
+			return
+		}
+		io.WriteString(w, "ip=192.0.2.1\nloc=MY\n")
+	}))
+	marker.EnableHTTP2 = true
+	marker.StartTLS()
 	defer marker.Close()
 	markerAddr := marker.Listener.Addr().String()
 	mockPort := freeLoopbackPort(t)

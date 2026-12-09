@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/miekg/dns"
+	// Xray builds an inbound manager even for a probe with no listeners.
+	_ "github.com/xtls/xray-core/app/proxyman/inbound"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/infra/conf"
@@ -43,7 +45,7 @@ func studioClient(c RelayResult, provider string) (*http.Client, func(), error) 
 		x.Close()
 		return nil, nil, e
 	}
-	tr := &http.Transport{DisableKeepAlives: true, TLSHandshakeTimeout: 8 * time.Second, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+	tr := &http.Transport{ForceAttemptHTTP2: true, DisableKeepAlives: true, TLSHandshakeTimeout: 8 * time.Second, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, e := net.SplitHostPort(addr)
 		if e != nil || port != "443" {
 			return nil, errStudio
@@ -111,6 +113,7 @@ func measureStudio(ctx context.Context, n studioItem) (o Observation) {
 	}()
 	c, closeClient, e := studioClient(n.credentials, n.DNS.Provider)
 	if e != nil {
+		o.Failure = "检测客户端初始化失败"
 		return
 	}
 	defer closeClient()
