@@ -34,7 +34,11 @@ export function subscriptionURL(origin: string, base: string) {
   const url = new URL(origin);
   const host = url.hostname.toLowerCase().replace(/\.$/, '');
   if (
-    url.protocol !== 'https:' ||
+    (url.protocol !== 'https:' && url.protocol !== 'http:') ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
     host === 'localhost' ||
     host.endsWith('.localhost') ||
     host.startsWith('127.') ||

@@ -3,18 +3,21 @@ import http.cookiejar, json, secrets, ssl, subprocess, sys, time, urllib.request
 def docker(*args):
     return subprocess.check_output(['docker', *args],text=True).strip()
 
-def check(image):
+def check(image,https=True):
     password=secrets.token_hex(18)
-    cid=docker('run','--rm','-d','-p','127.0.0.1::2053','--entrypoint','sh',image,'-ec','''umask 077
+    init='''umask 077
 mkdir -p /etc/x-ui
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=IP:127.0.0.1 -out /tmp/cert -keyout /tmp/key 2>/dev/null
 while [ ! -s /tmp/pw ]; do sleep 0.1; done
 ./x-ui setting -username demo -password "$(cat /tmp/pw)" -webBasePath /test/ -webCert /tmp/cert -webCertKey /tmp/key >/tmp/init 2>&1
 rm /tmp/pw
-exec ./x-ui''')
+exec ./x-ui'''
+    if not https:
+        init=init.replace(' -webCert /tmp/cert -webCertKey /tmp/key','')
+    cid=docker('run','--rm','-d','-p','127.0.0.1::2053','--entrypoint','sh',image,'-ec',init)
     try:
         subprocess.run(['docker','exec','-i',cid,'sh','-c','umask 077; cat >/tmp/pw'],input=password.encode(),check=True)
-        url='https://'+docker('port',cid,'2053/tcp')+'/test/'
+        url=('https://' if https else 'http://')+docker('port',cid,'2053/tcp')+'/test/'
         for _ in range(40):
             if docker('exec',cid,'sh','-c','test -s /tmp/cert && echo yes || true'): break
             time.sleep(.1)
@@ -73,11 +76,11 @@ exec ./x-ui''')
             check.checked=True
         logs=subprocess.check_output(['docker','logs',cid],stderr=subprocess.STDOUT,text=True)
         assert 'fake-only' not in logs and token not in logs and g['Token'] not in logs
-        print('PASS HTTPS, login, HTTP/SOCKS, guards, snapshot, rotation',flush=True)
+        print('PASS', 'HTTPS' if https else 'HTTP', 'login, HTTP/SOCKS, guards, snapshot, rotation',flush=True)
         return server
     finally:
         docker('rm','-f',cid)
 if __name__=='__main__':
     image=sys.argv[1]
-    assert check(image)!=check(image)
+    assert check(image,False)!=check(image)
     print('PASS independent server identities')

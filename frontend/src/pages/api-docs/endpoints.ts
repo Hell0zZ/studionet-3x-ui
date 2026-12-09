@@ -3149,7 +3149,7 @@ export const sections: readonly Section[] = [
       {
         method: 'POST',
         path: '/panel/api/xray/studio',
-        summary: 'Manage StudioNet policies, line verification and read-only grants. Creation and rotation require native HTTPS.',
+        summary: 'Manage StudioNet policies, line verification and read-only grants. HTTP and HTTPS are supported.',
       },
       {
         method: 'GET',

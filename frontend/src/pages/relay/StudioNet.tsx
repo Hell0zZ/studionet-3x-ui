@@ -224,7 +224,7 @@ export default function StudioNet({
         <Alert
           type="warning"
           showIcon
-          title="请用软路由可访问的 HTTPS 地址打开面板，再复制订阅链接。"
+          title="请用软路由可访问的 HTTP 或 HTTPS 地址打开面板，再复制订阅链接。"
           description="本机地址仅在当前电脑有效。"
         />
       )}

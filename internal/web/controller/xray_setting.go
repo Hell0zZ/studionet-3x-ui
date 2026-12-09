@@ -719,10 +719,7 @@ func (a *XraySettingController) readRelays(c *gin.Context) {
 
 func StudioFeed(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
-	if c.Request.TLS == nil {
-		c.JSON(403, gin.H{"error": "https_required"})
-		return
-	}
+
 	token, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
 	if !ok || len(c.Request.Header.Values("Authorization")) != 1 {
 		c.JSON(401, gin.H{"error": "unauthorized"})
@@ -751,10 +748,7 @@ func studioAdmin(c *gin.Context) {
 		jsonObj(c, nil, errors.New("请使用服务器订阅"))
 		return
 	}
-	if (req.Action == "link" || req.Action == "server" || req.Action == "saveServer" || req.Action == "rotate") && c.Request.TLS == nil {
-		jsonObj(c, nil, errors.New("请先启用面板原生 HTTPS"))
-		return
-	}
+
 	if req.Action == "delete" && service.StudioBackup() != nil {
 		jsonObj(c, nil, errors.New("备份失败，未删除"))
 		return

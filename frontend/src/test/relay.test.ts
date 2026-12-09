@@ -62,8 +62,13 @@ it('preserves the HTTPS subscription origin, port and base path, and blocks loca
   expect(subscriptionURL('https://panel.example.org:2053', '/secret')).toBe(
     'https://panel.example.org:2053/secret/studionet/v1/nodes',
   );
+  expect(subscriptionURL('http://192.0.2.1:56630', '/abc/')).toBe(
+    'http://192.0.2.1:56630/abc/studionet/v1/nodes',
+  );
   for (const host of [
-    'http://example.org',
+    'ftp://example.org',
+    'http://localhost:2053',
+    'http://a:b@example.org',
     'https://127.0.0.1:2053',
     'https://[::1]',
     'https://localhost',
