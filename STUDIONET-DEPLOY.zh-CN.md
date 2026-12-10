@@ -1,4 +1,4 @@
-# StudioNet 2026.12.10-rc5 安装、恢复与验收
+# StudioNet 2026.12.10-rc6 安装、恢复与验收
 
 这个候选版基于 3x-ui 3.12.0，提交 88852ef6fada727768176ea6d7a83e796f4d983d 加当前工作区修改。仅支持本机 SQLite、单面板进程、Xray 26.11.9。部署目标为有 systemd 的 Debian 12 或 Ubuntu 24.04，Linux x86_64 或 ARM64。未覆盖其他协议所用的可选 MTProto 等组件。不要用官方安装命令或面板自更新覆盖定制版。
 
@@ -7,7 +7,7 @@
 在全新主机上使用 root 执行，确认 56630 空闲，建议通过防火墙限制访问来源。按服务器架构选择安装包。
 
 ```sh
-sha256sum -c studionet-2026.12.10-rc5-arm64.tar.gz.sha256 && tar xzf studionet-2026.12.10-rc5-arm64.tar.gz && cd studionet-2026.12.10-rc5-arm64 && sh install-studionet.sh
+sha256sum -c studionet-2026.12.10-rc6-arm64.tar.gz.sha256 && tar xzf studionet-2026.12.10-rc6-arm64.tar.gz && cd studionet-2026.12.10-rc6-arm64 && sh install-studionet.sh
 ```
 
 已解压的源码目录也可直接执行 `sudo sh install-studionet.sh`。没有内附镜像时需 Docker BuildKit 和外网下载依赖。优先使用预构建包。固定基础镜像摘要、Go 模块校验和、npm 锁文件和 Xray 压缩包摘要见 Dockerfile.studionet。系统包镜像源会变化，源码重建不保证字节级一致。安装脚本检测已有目录或同名容器并停止，失败保留现场，不自动覆盖。查看启动日志前确认无敏感信息，不把原始日志发到聊天中。

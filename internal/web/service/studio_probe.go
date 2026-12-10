@@ -156,6 +156,29 @@ func probeEndpoints(ctx context.Context, c *http.Client, n studioItem, o *Observ
 	return *o
 }
 
+// Keep intermediate failures private until the manual check finishes.
+func retryStudioProbe(ctx context.Context, n studioItem, probe func(context.Context, studioItem) Observation) (result Observation) {
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return result
+			case <-time.After(time.Second):
+			}
+		}
+		if ctx.Err() != nil {
+			return result
+		}
+		child, cancel := context.WithTimeout(ctx, 22*time.Second)
+		result = probe(child, n)
+		cancel()
+		if result.Failure == "" {
+			break
+		}
+	}
+	return result
+}
+
 // Only explicit panel requests enter this queue. It is never restored on boot.
 var manualProbes sync.Map
 var studioJobs sync.Mutex
@@ -205,9 +228,7 @@ func StudioSweep(ctx context.Context) {
 				defer wg.Done()
 				defer manualProbes.Delete(n.ID)
 				defer func() { <-slots }()
-				child, cancel := context.WithTimeout(ctx, 22*time.Second)
-				defer cancel()
-				o := measureStudio(child, n)
+				o := retryStudioProbe(ctx, n, measureStudio)
 				if ctx.Err() == nil {
 					storeObservation(owner, n, o)
 				}

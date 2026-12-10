@@ -519,3 +519,35 @@ func TestStudioSubscriptionNameAndCountrySync(t *testing.T) {
 		t.Fatal("revision changed without edits")
 	}
 }
+
+func TestStudioProbeRetries(t *testing.T) {
+	for failures := 0; failures <= 3; failures++ {
+		t.Run(fmt.Sprint(failures), func(t *testing.T) {
+			calls := 0
+			got := retryStudioProbe(t.Context(), studioItem{}, func(ctx context.Context, _ studioItem) Observation {
+				calls++
+				if _, ok := ctx.Deadline(); !ok || ctx.Err() != nil {
+					t.Fatal("missing per-attempt timeout")
+				}
+				if calls <= failures {
+					return Observation{Failure: fmt.Sprint(calls)}
+				}
+				return Observation{IP: "192.0.2.1"}
+			})
+			if calls != min(failures+1, 3) || (failures == 3 && got.Failure != "3") || (failures < 3 && (got.Failure != "" || got.IP == "")) {
+				t.Fatalf("calls=%d result=%+v", calls, got)
+			}
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	retryStudioProbe(ctx, studioItem{}, func(context.Context, studioItem) Observation {
+		calls++
+		cancel()
+		return Observation{Failure: "cancelled"}
+	})
+	if calls != 1 {
+		t.Fatal("retried after cancellation")
+	}
+}
