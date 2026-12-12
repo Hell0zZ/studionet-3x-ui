@@ -257,7 +257,7 @@ func bindStudio(tx *gorm.DB, in model.Inbound, email, raw, country string) error
 	if studioTarget(b) == "" {
 		return errStudio
 	}
-	if err := tx.Create(&b).Error; err != nil || country == "" {
+	if err := tx.Create(&b).Error; err != nil {
 		return err
 	}
 	p, err := getProfile(tx, in.UserId)
@@ -356,12 +356,13 @@ func protectStudio(cfg *xray.Config) error {
 	type owner struct {
 		model.StudioBinding
 		CurrentTag string
+		Owner      int
 		Port       int
 		Enable     bool
 	}
 	var owners []owner
 	if err := studioDB().Table("studio_bindings AS b").
-		Select("b.*, i.tag AS current_tag, i.port, i.enable").
+		Select("b.*, i.tag AS current_tag, i.user_id AS owner, i.port, i.enable").
 		Joins("LEFT JOIN inbounds AS i ON i.id = b.inbound AND i.node_id IS NULL").
 		Scan(&owners).Error; err != nil {
 		return err
@@ -422,6 +423,13 @@ func protectStudio(cfg *xray.Config) error {
 		tags = append(tags, in.Tag)
 		return false
 	})
+	for i := range cfg.InboundConfigs {
+		in := &cfg.InboundConfigs[i]
+		if b, ok := owned[in.Tag]; ok {
+			in.StudioID = b.Node
+			in.StudioOwner = b.Owner
+		}
+	}
 	if len(tags) == 0 {
 		return nil
 	}

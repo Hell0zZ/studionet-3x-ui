@@ -501,11 +501,32 @@ func (p *Process) editInbounds(edit func([]InboundConfig) []InboundConfig) {
 	p.config = &next
 }
 
+// Keep public ports in the panel snapshot, never in the core listener
+// configuration for a gated inbound. Use this on both start and persistence.
+func marshalProcessConfig(cfg *Config) ([]byte, error) {
+	if cfg == nil {
+		return json.Marshal(cfg)
+	}
+	copyCfg := *cfg
+	copyCfg.InboundConfigs = slices.Clone(cfg.InboundConfigs)
+	for i := range copyCfg.InboundConfigs {
+		in := &copyCfg.InboundConfigs[i]
+		if in.StudioID == "" {
+			continue
+		}
+		if in.StudioSocket == "" {
+			return nil, errors.New("missing private StudioNet socket")
+		}
+		in.Listen, _ = json.Marshal(in.StudioSocket)
+	}
+	return json.MarshalIndent(copyCfg, "", "  ")
+}
+
 // PersistConfig writes the current configuration snapshot to the config file,
 // keeping it in step after a hot apply (Start only writes it on a cold start).
 func (p *Process) PersistConfig() error {
 	p.mu.RLock()
-	data, err := json.MarshalIndent(p.config, "", "  ")
+	data, err := marshalProcessConfig(p.config)
 	path := p.configPath
 	p.mu.RUnlock()
 	if err != nil {
@@ -955,7 +976,7 @@ func (p *process) Start() (err error) {
 		}
 	}()
 
-	data, err := json.MarshalIndent(p.config, "", "  ")
+	data, err := marshalProcessConfig(p.config)
 	if err != nil {
 		return common.NewErrorf("Failed to generate XRAY configuration files: %v", err)
 	}

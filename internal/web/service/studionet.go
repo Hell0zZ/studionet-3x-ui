@@ -36,6 +36,8 @@ type Observation struct {
 }
 type StudioLine struct {
 	ID, Country string
+	PausedAt    string
+	LastExit    string
 	Override    *Policy
 	Generation  uint64
 	Observation
@@ -81,17 +83,19 @@ type StudioRequest struct {
 	Strict, ClearOverride                                     bool
 }
 type studioRow struct {
-	ID         string         `json:"node_id"`
-	Name       string         `json:"name"`
-	Kind       string         `json:"type"`
-	Country    string         `json:"country"`
-	Observed   string         `json:"resolver_country,omitempty"`
-	IP         string         `json:"exit_ip"`
-	Checked    string         `json:"checked_at"`
-	Enabled    bool           `json:"enabled"`
-	Health     string         `json:"health"`
-	DNS        Policy         `json:"dns"`
-	Connection map[string]any `json:"connection,omitempty"`
+	BlockReason string         `json:"block_reason,omitempty"`
+	PausedAt    string         `json:"paused_at,omitempty"`
+	ID          string         `json:"node_id"`
+	Name        string         `json:"name"`
+	Kind        string         `json:"type"`
+	Country     string         `json:"country"`
+	Observed    string         `json:"resolver_country,omitempty"`
+	IP          string         `json:"exit_ip"`
+	Checked     string         `json:"checked_at"`
+	Enabled     bool           `json:"enabled"`
+	Health      string         `json:"health"`
+	DNS         Policy         `json:"dns"`
+	Connection  map[string]any `json:"connection,omitempty"`
 }
 type studioItem struct {
 	studioRow
@@ -132,6 +136,14 @@ func getProfile(db *gorm.DB, owner int) (profile, error) {
 	}
 	if err != nil || json.Unmarshal([]byte(r.Data), &p) != nil || p.Lines == nil || p.Policies == nil {
 		return p, errStudio
+	}
+	for _, l := range p.Lines {
+		if l != nil && l.PausedAt == "" && l.ResolverCountry == "CN" && net.ParseIP(l.Resolver) != nil {
+			l.PausedAt = l.Checked
+			if l.PausedAt == "" {
+				l.PausedAt = time.Now().UTC().Format(time.RFC3339)
+			}
+		}
 	}
 	return p, nil
 }
@@ -345,6 +357,13 @@ func (p profile) studioItems(db *gorm.DB, rows []model.Inbound, running bool) ([
 		case active != nil && (!present || !studioApplied(live, in, c) || liveRoutes == nil || !liveRoutes.validBinding(b) || liveRoutes.outboundHash(target) != routes.outboundHash(target)):
 			n.Health = "offline"
 		}
+		if l.PausedAt != "" {
+			n.BlockReason = "dns_cn"
+			n.PausedAt = l.PausedAt
+			if n.Health == "ready" {
+				n.Health = "paused"
+			}
+		}
 		items = append(items, n)
 	}
 	return items, nil
@@ -464,7 +483,7 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 		case "check", "all":
 			for i := range v.Nodes {
 				n := &v.Nodes[i]
-				if n.Health == "ready" && (r.Action == "all" || r.ID == n.ID) {
+				if n.canProbe() && (r.Action == "all" || r.ID == n.ID) {
 					n.Checking = true
 				}
 			}
@@ -591,7 +610,7 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 	if r.Action == "check" || r.Action == "all" {
 		found := false
 		for _, n := range v.Nodes {
-			if n.Checking && n.Health == "ready" && (r.Action == "all" || n.ID == r.ID) {
+			if n.Checking && n.canProbe() && (r.Action == "all" || n.ID == r.ID) {
 				manualProbes.Store(n.ID, n.fp)
 				found = true
 			}
@@ -679,3 +698,5 @@ func StudioSnapshot(token string, running bool) (any, error) {
 	})
 	return result, e
 }
+
+func (n studioItem) canProbe() bool { return n.Health == "ready" || n.Health == "paused" }

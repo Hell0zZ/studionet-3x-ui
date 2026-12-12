@@ -15,6 +15,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/miekg/dns"
+	"golang.org/x/text/language"
 	// Xray builds an inbound manager even for a probe with no listeners.
 	_ "github.com/xtls/xray-core/app/proxyman/inbound"
 	xnet "github.com/xtls/xray-core/common/net"
@@ -87,9 +88,11 @@ func observedResolver(q *dns.Msg, raw []byte) (string, string) {
 	if a.Unpack(raw) != nil || !a.Response || a.Truncated || a.Id != q.Id || a.Rcode != dns.RcodeSuccess || len(a.Question) != 1 || a.Question[0] != q.Question[0] {
 		return "", ""
 	}
+	var addr, country string
+	mixed := false
 	for _, rr := range a.Answer {
 		t, ok := rr.(*dns.TXT)
-		if !ok || t.Hdr.Name != q.Question[0].Name {
+		if !ok || t.Hdr.Class != dns.ClassINET || !strings.EqualFold(t.Hdr.Name, q.Question[0].Name) {
 			continue
 		}
 		s := strings.Join(t.Txt, "")
@@ -97,13 +100,29 @@ func observedResolver(q *dns.Msg, raw []byte) (string, string) {
 			continue
 		}
 		ip, _, ok := strings.Cut(strings.TrimPrefix(s, "FROM: "), "#")
-		cc := s[strings.LastIndex(s, ",")+1:]
-		cc = strings.TrimSpace(cc)
-		if ok && net.ParseIP(ip) != nil && countryPattern.MatchString(cc) {
-			return ip, cc
+		idx := strings.LastIndexByte(s, ',')
+		parsed := net.ParseIP(ip)
+		if !ok || idx <= len("FROM: ")+len(ip) || !parsed.IsGlobalUnicast() || parsed.IsPrivate() {
+			continue
 		}
+		cc := strings.ToUpper(strings.TrimSpace(s[idx+1:]))
+		if cc == "CN" || cc == "CHN" || cc == "CHINA" || cc == "中国" || cc == "中国大陆" {
+			return ip, "CN"
+		}
+		region, err := language.ParseRegion(cc)
+		if err != nil || !countryPattern.MatchString(cc) || !region.IsCountry() || region.IsPrivateUse() {
+			mixed = true
+			continue
+		}
+		if country != "" && country != cc {
+			mixed = true
+		}
+		addr, country = ip, cc
 	}
-	return "", ""
+	if mixed {
+		return "", ""
+	}
+	return addr, country
 }
 func measureStudio(ctx context.Context, n studioItem) (o Observation) {
 	start := time.Now()
@@ -113,6 +132,13 @@ func measureStudio(ctx context.Context, n studioItem) (o Observation) {
 		o.Checked = time.Now().UTC().Format(time.RFC3339)
 		o.Millis = int(time.Since(start).Milliseconds())
 	}()
+	port, closeBridge, e := studioProbeBridge(ctx, n.ID)
+	if e != nil {
+		o.Failure = "本机检测通道不可用"
+		return
+	}
+	defer closeBridge()
+	n.credentials.Port = port
 	c, closeClient, e := studioClient(n.credentials, n.DNS.Provider)
 	if e != nil {
 		o.Failure = "检测客户端初始化失败"
@@ -174,14 +200,14 @@ func retryStudioProbe(ctx context.Context, n studioItem, probe func(context.Cont
 		child, cancel := context.WithTimeout(ctx, 22*time.Second)
 		result = probe(child, n)
 		cancel()
-		if result.Failure == "" {
+		if result.ResolverCountry == "CN" || result.Failure == "" {
 			break
 		}
 	}
 	return result
 }
 
-// Only explicit panel requests enter this queue. It is never restored on boot.
+// Manual checks and one first measurement per configuration share the existing queue.
 var manualProbes sync.Map
 var studioJobs sync.Mutex
 var studioNextRepair time.Time // protected by studioJobs
@@ -212,10 +238,14 @@ func StudioSweep(ctx context.Context) {
 				studioNextRepair = time.Now().Add(5 * time.Minute)
 				new(XrayService).SetToNeedRestart()
 			}
+			if n.canProbe() && n.Checked == "" && !n.Checking {
+				manualProbes.Store(n.ID, n.fp)
+				n.Checking = true
+			}
 			if !n.Checking {
 				continue
 			}
-			if n.Health != "ready" || n.credentials.UUID == "" {
+			if !n.canProbe() || n.credentials.UUID == "" {
 				manualProbes.CompareAndDelete(n.ID, n.fp)
 				continue
 			}
@@ -234,7 +264,7 @@ func StudioSweep(ctx context.Context) {
 					return
 				}
 				o := retryStudioProbe(ctx, n, measureStudio)
-				if ctx.Err() == nil {
+				if ctx.Err() == nil || o.ResolverCountry == "CN" {
 					storeObservation(owner, n, o)
 				}
 			}()
@@ -245,7 +275,8 @@ func StudioSweep(ctx context.Context) {
 func storeObservation(owner int, n studioItem, o Observation) error {
 	studioLock.Lock()
 	defer studioLock.Unlock()
-	return studioDB().Transaction(func(db *gorm.DB) error {
+	resume := false
+	err := studioDB().Transaction(func(db *gorm.DB) error {
 		p, e := getProfile(db, owner)
 		if e != nil {
 			return e
@@ -260,10 +291,35 @@ func storeObservation(owner int, n studioItem, o Observation) error {
 			return e
 		}
 		current, err := p.studioItems(db, []model.Inbound{in}, true)
-		if err != nil || len(current) != 1 || current[0].ID != n.ID || current[0].fp != n.fp || current[0].Health != "ready" {
+		if err != nil || len(current) != 1 || current[0].ID != n.ID || current[0].fp != n.fp || !current[0].canProbe() {
 			return errStudio
+		}
+		if net.ParseIP(o.IP) != nil {
+			l.LastExit = o.IP
+		}
+		if net.ParseIP(o.Resolver) != nil {
+			if o.ResolverCountry == "CN" {
+				if g := gates[n.ID]; g != nil {
+					g.setBlocked(true)
+				}
+				if l.PausedAt == "" {
+					l.PausedAt = o.Checked
+					if l.PausedAt == "" {
+						l.PausedAt = time.Now().UTC().Format(time.RFC3339)
+					}
+				}
+			} else if region, e := language.ParseRegion(o.ResolverCountry); e == nil && countryPattern.MatchString(o.ResolverCountry) && region.IsCountry() && !region.IsPrivateUse() && net.ParseIP(o.IP) != nil && (o.Failure == "" || o.Failure == "DNS 解析器国家与所选国家不同") {
+				l.PausedAt = ""
+				resume = true
+			}
 		}
 		l.Observation = o
 		return saveProfile(db, owner, p)
 	})
+	if err == nil && resume {
+		if g := gates[n.ID]; g != nil {
+			g.setBlocked(false)
+		}
+	}
+	return err
 }

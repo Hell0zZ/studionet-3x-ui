@@ -1,9 +1,9 @@
 #!/bin/sh
-# StudioNet 2026.12.12-rc7, Debian/Ubuntu, root. Never replace an existing installation.
+# StudioNet 2026.12.12-rc8, Debian/Ubuntu, root. Never replace an existing installation.
 set -eu
 umask 077
 cd "$(dirname "$0")"
-image=studionet:2026.12.12-rc7
+image=studionet:2026.12.12-rc8
 name=studionet-panel
 dir=/opt/studionet
 [ "$(id -u)" = 0 ] && [ "$(uname)" = Linux ] || { echo "需要 Linux root"; exit 1; }

@@ -1750,9 +1750,15 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 		}
 	}
 	invalidateTuicRelayReadiness(xrayConfig)
+	if err = prepareStudioGates(xrayConfig); err != nil {
+		return err
+	}
 	process = xray.NewProcess(xrayConfig)
 	xrayState.replace(process)
 	err = process.Start()
+	if err != nil {
+		closeStudioGates()
+	}
 	event.NewPID, _ = process.LifecycleState()
 	if err != nil {
 		event.Event = "start_failed"
@@ -1780,6 +1786,9 @@ func (s *XrayService) stopAndCheckCoreExit(process *xray.Process) (bool, error) 
 	}
 	err := stop(process)
 	exited := !process.IsRunning()
+	if exited {
+		closeStudioGates()
+	}
 	if !exited && err == nil {
 		err = errors.New("previous Xray core has not exited")
 	}
@@ -1812,6 +1821,21 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 	diff, ok := xray.ComputeHotDiff(oldCfg, newCfg)
 	if !ok || studioRequiresRestart(oldCfg, newCfg, diff) {
 		return hotUnsupported, nil
+	}
+	for i := range newCfg.InboundConfigs {
+		in := &newCfg.InboundConfigs[i]
+		if in.StudioID == "" {
+			continue
+		}
+		for _, old := range oldCfg.InboundConfigs {
+			if old.StudioID == in.StudioID && old.Tag == in.Tag {
+				in.StudioSocket = old.StudioSocket
+				break
+			}
+		}
+		if in.StudioSocket == "" {
+			return hotUnsupported, nil
+		}
 	}
 	if diff.Empty() {
 		if err := repairUnavailableTuicRelays(newCfg, process.GetAPIPort()); err != nil {

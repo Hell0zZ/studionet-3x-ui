@@ -19,6 +19,8 @@ export type NodeInfo = {
   name: string;
   enabled: boolean;
   health: string;
+  block_reason?: string;
+  paused_at?: string;
   country: string;
   exit_ip: string;
   checked_at: string;
@@ -53,6 +55,7 @@ type View = {
 };
 export const health: Record<string, string> = {
   ready: '可用',
+  paused: '中国大陆 DNS · 已暂停',
   changed: '出口变更',
   pending: '待检测',
   disabled: '已停用',

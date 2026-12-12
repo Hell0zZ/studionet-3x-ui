@@ -320,6 +320,16 @@ func TestStudioVisionPath(t *testing.T) {
 			in.StreamSettings = []byte(strings.ReplaceAll(string(in.StreamSettings), res.SNI+":443", tlsTarget.Listener.Addr().String()))
 		}
 	}
+	if err := prepareStudioGates(cfg); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeStudioGates)
+	for i := range cfg.InboundConfigs {
+		in := &cfg.InboundConfigs[i]
+		if in.StudioID != "" {
+			in.Listen = mustJSON(t, in.StudioSocket)
+		}
+	}
 	startIsolationInstance(t, cfg)
 	c, stop, e := studioClient(*res, "quad9")
 	if e != nil {
@@ -330,6 +340,32 @@ func TestStudioVisionPath(t *testing.T) {
 	raw, e := probeRead(t.Context(), c, "https://127.0.0.1:443/cdn-cgi/trace", nil)
 	if e != nil || !strings.Contains(string(raw), "loc=MY") {
 		t.Fatal("VISION fixture", e)
+	}
+	n := studioRequest(t, StudioRequest{}).Nodes[0]
+	if err := storeObservation(1, n, Observation{Fingerprint: n.fp, Resolver: "192.0.2.4", ResolverCountry: "CN", Checked: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := probeRead(t.Context(), c, "https://127.0.0.1:443/cdn-cgi/trace", nil); err == nil {
+		t.Fatal("public route still active")
+	}
+	port, closeBridge, err := studioProbeBridge(t.Context(), n.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeBridge()
+	local := *res
+	local.Port = port
+	check, closeCheck, err := studioClient(local, "quad9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeCheck()
+	check.Transport.(*http.Transport).TLSClientConfig = marker.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	if _, err := probeRead(t.Context(), check, "https://127.0.0.1:443/cdn-cgi/trace", nil); err != nil {
+		t.Fatal("independent probe", err)
+	}
+	if !gates[n.ID].blocked {
+		t.Fatal("probe opened public gate")
 	}
 }
 

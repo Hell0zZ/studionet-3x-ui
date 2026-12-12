@@ -95,7 +95,10 @@ export default function RelayManager({
             [...pending].filter(([id, enable]) => {
               const node = nodes.get(id);
               return (
-                node && node.health !== 'failed' && node.health !== (enable ? 'ready' : 'disabled')
+                node &&
+                node.health !== 'paused' &&
+                node.health !== 'failed' &&
+                node.health !== (enable ? 'ready' : 'disabled')
               );
             }),
           ),
@@ -128,7 +131,13 @@ export default function RelayManager({
   }, [busy, checking, checkError, pending, timedOut, checks, results]);
   function canCheck(r: Row) {
     const n = checks.get(r.node_id);
-    return !checkError && r.enabled && n?.health === 'ready' && !n.Checking && !waiting(n);
+    return (
+      !checkError &&
+      r.enabled &&
+      (n?.health === 'ready' || n?.health === 'paused') &&
+      !n.Checking &&
+      !waiting(n)
+    );
   }
   const load = useCallback(
     async (actionError = '') => {
@@ -336,6 +345,20 @@ export default function RelayManager({
               const n = checks.get(r.node_id);
               if (checkError || (!n && r.node_id)) return <Tag>状态未确认</Tag>;
               if (!n) return '—';
+              if (n.health === 'paused')
+                return (
+                  <div className="rl-result">
+                    <Tag color="red">已暂停 · 中国大陆 DNS</Tag>
+                    <Typography.Text type="secondary">
+                      {n.paused_at && new Date(n.paused_at).toLocaleString()}{' '}
+                      {n.Checking
+                        ? timedOut
+                          ? '复检超时，仍暂停'
+                          : '正在复检'
+                        : '复检确认非大陆 DNS 后恢复'}
+                    </Typography.Text>
+                  </div>
+                );
               if (waiting(n) || n.Checking) {
                 if (timedOut) return <Tag color="gold">等待超时</Tag>;
                 return <Tag color="processing">{waiting(n) ? '正在应用' : '检测中'}</Tag>;
@@ -400,7 +423,7 @@ export default function RelayManager({
                   disabled={busy || checking || !canCheck(r)}
                   onClick={() => check('check', r.node_id)}
                 >
-                  检测
+                  {checks.get(r.node_id)?.health === 'paused' ? '复检' : '检测'}
                 </Button>
                 <Button
                   icon={<EditOutlined aria-hidden />}
@@ -438,8 +461,8 @@ export default function RelayManager({
         ]}
       />
       <Typography.Text type="secondary">
-        分享地址请填写中转服务器公网 IP 或域名。指定出口国家不保证 DNS
-        位于该地区，实测不符仅提醒。住宅代理故障时不会切换到直连。
+        分享地址请填写中转服务器公网 IP 或域名。首次启用或配置变化后检测一次。检测到中国大陆 DNS
+        会立即暂停该节点，其他地区不符仅提醒。住宅代理故障时不会切换到直连。
       </Typography.Text>
       <Modal
         title={selected?.label}

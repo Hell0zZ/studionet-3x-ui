@@ -9,6 +9,9 @@ import (
 // InboundConfig represents an Xray inbound configuration.
 // It defines how Xray accepts incoming connections including protocol, port, and settings.
 type InboundConfig struct {
+	StudioID     string `json:"-"`
+	StudioOwner  int    `json:"-"`
+	StudioSocket string `json:"-"`
 	// TuicRelay owns client revocation outside Xray; its user edits must not restart the core.
 	TuicRelay      bool                 `json:"-"`
 	TuicInboundID  int                  `json:"-"`

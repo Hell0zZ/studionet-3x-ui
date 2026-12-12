@@ -515,3 +515,19 @@ it('keeps DNS overrides out of rename requests and explains the delete prerequis
   get.mockRestore();
   post.mockRestore();
 });
+
+it('shows the DNS pause reason and keeps manual retest available', async () => {
+  const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [sampleRow]));
+  const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(status('paused'));
+  renderWithProviders(<RelayPage />);
+  fireEvent.click(screen.getByText('节点管理'));
+  await screen.findByText('已暂停 · 中国大陆 DNS');
+  fireEvent.click(screen.getByRole('button', { name: /复\s*检/ }));
+  expect(post).toHaveBeenCalledWith(
+    '/panel/api/xray/studio',
+    { Action: 'check', ID: sampleRow.node_id },
+    { silent: true },
+  );
+  post.mockRestore();
+  get.mockRestore();
+});

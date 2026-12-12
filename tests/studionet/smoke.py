@@ -53,7 +53,7 @@ exec ./x-ui'''
         assert admin('saveServer',Name='香港服务器02',Entry='edge.example.org')['Token']==token
         assert feed(token)['server_name']=='香港服务器02'
         assert snap['server_id']==server and snap['complete'] and len(snap['nodes'])==2
-        assert all('connection' in n and not n['checked_at'] for n in snap['nodes'])
+        assert all('connection' in n for n in snap['nodes'])
         assert 'fake-only' not in json.dumps(snap)
         assert 'studionet-deny' in docker('exec',cid,'sh','-c','grep -o studionet-deny /app/bin/config.json | head -1')
         preview=admin('server')['PreviewNodes']
@@ -77,15 +77,23 @@ exec ./x-ui'''
             else: raise AssertionError('unauthorized')
         assert feed(g['Token'])['server_id']==server
         if not hasattr(check,'checked'):
+            # Existing scheduler processes each new identity once, including failed checks.
+            for _ in range(120):
+                initial=admin()['Nodes']
+                if all(n['checked_at'] and not n['Checking'] for n in initial): break
+                time.sleep(1)
+            assert all(n['checked_at'] and n['Failure'] for n in initial)
+            first={n['node_id']:n['checked_at'] for n in initial}
             time.sleep(32)
-            assert all(not n['checked_at'] and not n['Checking'] for n in admin()['Nodes'])
+            assert all(not n['Checking'] and n['checked_at']==first[n['node_id']] for n in admin()['Nodes'])
+            print('PASS one-time initial check',flush=True)
             assert all(n['Checking'] for n in admin('all')['Nodes'])
             for _ in range(115):
                 status=admin()['Nodes']
-                if all(n['checked_at'] for n in status): break
+                if all(not n['Checking'] and n['checked_at']!=first[n['node_id']] for n in status): break
                 time.sleep(1)
             print('closed port statuses', [bool(n['Failure']) for n in status],flush=True)
-            assert all(n['health']=='ready' and n['Failure'] and n['checked_at'] for n in status)
+            assert all(n['health']=='ready' and n['Failure'] and n['checked_at']!=first[n['node_id']] for n in status)
             assert all('connection' in n for n in feed(g['Token'])['nodes'])
             check.checked=True
         logs=subprocess.check_output(['docker','logs',cid],stderr=subprocess.STDOUT,text=True)
