@@ -1810,7 +1810,7 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 	}()
 	oldCfg := process.GetConfig()
 	diff, ok := xray.ComputeHotDiff(oldCfg, newCfg)
-	if !ok {
+	if !ok || studioRequiresRestart(oldCfg, newCfg, diff) {
 		return hotUnsupported, nil
 	}
 	if diff.Empty() {

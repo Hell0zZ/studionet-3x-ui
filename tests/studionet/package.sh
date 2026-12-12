@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 export COPYFILE_DISABLE=1
-version=2026.12.10-rc6
+version=2026.12.12-rc7
 arch=${1:?arm64 or amd64}
 case "$arch" in arm64|amd64) ;; *) exit 1;; esac
 image="studionet:$version-$arch"

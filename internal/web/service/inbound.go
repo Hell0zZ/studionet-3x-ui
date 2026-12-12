@@ -1763,7 +1763,7 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 // deleteInboundRow removes an inbound and every row keyed by its id; SQLite
 // hands a freed id out again, so anything left behind binds to the next inbound.
 func (s *InboundService) deleteInboundRow(tx *gorm.DB, id int) error {
-	if e := tx.Where("inbound = ?", id).Delete(&model.StudioBinding{}).Error; e != nil {
+	if e := requireUnmanagedInbound(tx, id); e != nil {
 		return e
 	}
 	if err := s.clientService.DetachInbound(tx, id); err != nil {
@@ -1964,6 +1964,14 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	}
 
 	db := database.GetDB()
+	binding, err := studioBindingFor(db, id)
+	if err != nil {
+		return false, err
+	}
+	if binding.Inbound != 0 {
+		studioLock.Lock()
+		defer studioLock.Unlock()
+	}
 	changed := false
 	if err := runSerializedTx(func(tx *gorm.DB) error {
 		var stored model.Inbound
@@ -1996,6 +2004,9 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 			return err
 		}
 		changed = true
+		if binding.Inbound != 0 {
+			return resetStudioCheck(tx, inbound, binding)
+		}
 		if inbound.NodeID != nil {
 			return (&NodeService{}).MarkNodeDirtyTx(tx, *inbound.NodeID)
 		}
@@ -2007,26 +2018,7 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 		return false, nil
 	}
 	inbound.Enable = enable
-	var owned int64
-	if err := db.Model(&model.StudioBinding{}).Where("inbound = ?", id).Count(&owned).Error; err != nil {
-		return true, err
-	}
-	if owned != 0 {
-		studioLock.Lock()
-		defer studioLock.Unlock()
-		var binding model.StudioBinding
-		if err := db.First(&binding, "inbound = ?", id).Error; err != nil {
-			return true, err
-		}
-		p, err := getProfile(db, inbound.UserId)
-		if err != nil {
-			return true, err
-		}
-		if l := p.Lines[binding.Node]; l != nil {
-			l.Fingerprint = ""
-			l.Checked = ""
-			return true, saveProfile(db, inbound.UserId, p)
-		}
+	if binding.Inbound != 0 {
 		return true, nil
 	}
 	needRestart := false
@@ -2201,6 +2193,9 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		// counters and may have renewed or disabled clients.
 		stored := &model.Inbound{}
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(stored, inbound.Id).Error; err != nil {
+			return err
+		}
+		if err := requireUnmanagedInbound(tx, stored.Id); err != nil {
 			return err
 		}
 		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, stored.Id); err != nil {

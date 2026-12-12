@@ -41,6 +41,7 @@ import { HttpUtil } from '@/utils';
 import './relay.css';
 import RelayManager from './RelayManager';
 import StudioNet from './StudioNet';
+import CopyLink from './CopyLink';
 import { shareNode, type RelayNode } from './share';
 import { parseProxy } from './parse';
 
@@ -83,7 +84,9 @@ export function RelayContent() {
   const port = Form.useWatch('port', form);
   const protocol = Form.useWatch('protocol', form);
   const direct = protocol === 'direct';
-  const [server, setServer] = useState(window.location.hostname);
+  const [entry, setEntry] = useState('');
+  const [manualServer, setServer] = useState<string>();
+  const server = manualServer ?? (entry || window.location.hostname);
   const share = result?.uuid ? shareNode(result, server) : null;
   const [parsed, setParsed] = useState(false);
   function reset() {
@@ -93,11 +96,13 @@ export function RelayContent() {
     setError('');
   }
   function fill(raw: string) {
-    const proxy = parseProxy(raw);
+    // Remount the password input so a previous reveal cannot expose the new value.
+    form.resetFields(['password']);
+    setError('');
+    const proxy = parseProxy(raw, setError);
     setParsed(Boolean(proxy));
     form.setFieldsValue(proxy || { host: '', port: null, username: '', password: '' });
     if (proxy && /^http:\/\//i.test(raw.trim())) form.setFieldValue('protocol', 'http');
-    setError(proxy || !raw ? '' : '无法识别代理，请检查格式及端口。');
     setResult(null);
   }
   async function create(data: Record<string, unknown>) {
@@ -112,9 +117,17 @@ export function RelayContent() {
       const msg = await HttpUtil.post<Result>('/panel/api/xray/relay', request, { silent: true });
       if (!msg.success || !msg.obj) setError(msg.msg || '创建失败');
       else {
-        setResult({ ...msg.obj, label: String(request.label), protocol: String(request.protocol) });
         setParsed(false);
         form.resetFields();
+        if (msg.obj.uuid && manualServer === undefined) {
+          const saved = await HttpUtil.post<{ Entry: string }>(
+            '/panel/api/xray/studio',
+            { Action: '' },
+            { silent: true },
+          );
+          if (saved.success && saved.obj?.Entry) setEntry(saved.obj.Entry);
+        }
+        setResult({ ...msg.obj, label: String(request.label), protocol: String(request.protocol) });
       }
     } finally {
       setBusy(false);
@@ -163,7 +176,7 @@ export function RelayContent() {
           一键中转
         </h1>
         <Space wrap>
-          {!manage && <StudioNet />}
+          {!manage && <StudioNet onEntry={setEntry} />}
           <Button
             type="default"
             icon={manage ? <PlusOutlined aria-hidden /> : <UnorderedListOutlined aria-hidden />}
@@ -187,7 +200,7 @@ export function RelayContent() {
           )}
         </Space>
       </div>
-      {manage && <RelayManager server={server} setServer={setServer} />}
+      {manage && <RelayManager server={server} setServer={setServer} onEntry={setEntry} />}
       <div className="rl-grid" style={manage ? { display: 'none' } : undefined}>
         <Card
           title={
@@ -272,6 +285,10 @@ export function RelayContent() {
                     autoComplete="new-password"
                     visibilityToggle={false}
                     placeholder="粘贴后自动识别地址、端口和账号"
+                    onPaste={(e) => {
+                      e.preventDefault();
+                      fill(e.clipboardData.getData('text/plain'));
+                    }}
                     onChange={(e) => fill(e.target.value)}
                   />
                 </Form.Item>
@@ -386,9 +403,7 @@ export function RelayContent() {
                 {share ? (
                   <>
                     <Space wrap>
-                      <Typography.Text copyable={{ text: share.link }}>
-                        复制 VLESS 链接
-                      </Typography.Text>
+                      <CopyLink key={server} link={share.link} protocol="VLESS" />
                       <Button
                         download={result.label + '.yaml'}
                         href={'data:text/yaml;charset=utf-8,' + encodeURIComponent(share.yaml)}
@@ -444,9 +459,9 @@ export function RelayContent() {
               <div>
                 <b>连接说明</b>
                 <p>
-                  {direct
-                    ? '直接使用当前服务器的出口 IP。'
-                    : '通过上游代理访问，网站通常看到代理的出口 IP。'}
+                  {(result ? result.protocol === 'direct' : direct)
+                    ? '直连节点使用当前服务器的出口 IP。'
+                    : '住宅线路只走指定代理。代理故障时连接会失败，不会自动切换到服务器直连。'}
                 </p>
                 <p>请放行对应 TCP 端口。在「节点管理」中可检测出口 IP 和 DNS。</p>
               </div>

@@ -111,8 +111,26 @@ func InitStudio(source string) error {
 		if e = db.Where("1=1").Delete(&model.StudioGrant{}).Error; e != nil {
 			return e
 		}
-		if e = db.Where("1=1").Delete(&model.StudioProfile{}).Error; e != nil {
+		var owners []int
+		if e = db.Model(&model.StudioProfile{}).Pluck("owner", &owners).Error; e != nil {
 			return e
+		}
+		// Keep line IDs, selected countries and DNS policies. The clone has its own
+		// public entry, signing key and probe history, including for legacy links.
+		for _, owner := range owners {
+			p, err := getProfile(db, owner)
+			if err != nil {
+				return err
+			}
+			p.Entry, p.LinkKey, p.Nonces = "", "", nil
+			for _, l := range p.Lines {
+				if l != nil {
+					l.invalidateProbe()
+				}
+			}
+			if e = saveProfile(db, owner, p); e != nil {
+				return e
+			}
 		}
 		inst.CloneSource = source
 		inst.Server = uuid.NewString()

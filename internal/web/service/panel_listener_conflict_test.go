@@ -44,9 +44,10 @@ func TestPortConflictWithPanelListeners(t *testing.T) {
 			want:    "port 2053 (tcp) already used by this panel's own web listener on *",
 		},
 		{
-			name:    "subscription listener on the default port",
-			inbound: model.Inbound{Port: 2096, Protocol: model.VLESS, StreamSettings: rawTCPStream, Settings: vlessNoUsers},
-			want:    "port 2096 (tcp) already used by this panel's own subscription listener on *",
+			name:     "enabled subscription listener on the default port",
+			settings: map[string]string{"subEnable": "true"},
+			inbound:  model.Inbound{Port: 2096, Protocol: model.VLESS, StreamSettings: rawTCPStream, Settings: vlessNoUsers},
+			want:     "port 2096 (tcp) already used by this panel's own subscription listener on *",
 		},
 		{
 			name:     "disabled subscription server holds no socket",
@@ -151,6 +152,7 @@ func TestPanelListenerCannotMoveOntoAnInbound(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetAllSetting: %v", err)
 		}
+		all.SubEnable = true
 		all.SubPort = 443
 		err = s.UpdateAllSetting(all, SecretClears{})
 		want := "the panel's subscription listener cannot use port 443: it is already used by inbound 'office tunnel' (#1) on *"
@@ -210,8 +212,8 @@ func TestPanelListenerCannotMoveOntoAnInbound(t *testing.T) {
 func TestResetSettingsReportsInboundsOnTheDefaultPorts(t *testing.T) {
 	setupConflictDB(t)
 	seedPanelSettings(t, map[string]string{"webPort": "8443", "subPort": "9443"})
-	seedInboundConflict(t, "on-sub-port", "", 2096, model.VLESS, rawTCPStream, vlessNoUsers)
-	seedInboundConflict(t, "elsewhere", "", 44321, model.VLESS, rawTCPStream, vlessNoUsers)
+	seedInboundConflict(t, "on-web-port", "", 2053, model.VLESS, rawTCPStream, vlessNoUsers)
+	seedInboundConflict(t, "on-inactive-sub-port", "", 2096, model.VLESS, rawTCPStream, vlessNoUsers)
 	disabled := &model.Inbound{Tag: "disabled-on-web-port", Enable: true, Port: 2053, Protocol: model.VLESS, StreamSettings: rawTCPStream, Settings: vlessNoUsers}
 	if err := database.GetDB().Create(disabled).Error; err != nil {
 		t.Fatal(err)
@@ -232,7 +234,7 @@ func TestResetSettingsReportsInboundsOnTheDefaultPorts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PanelListenerCollisions: %v", err)
 	}
-	want := []string{"inbound 'on-sub-port' (#1) cannot start: port 2096 (tcp) already used by this panel's own subscription listener on *"}
+	want := []string{"inbound 'on-web-port' (#1) cannot start: port 2053 (tcp) already used by this panel's own web listener on *"}
 	if !slices.Equal(after, want) {
 		t.Fatalf("collisions after the reset = %q, want %q", after, want)
 	}

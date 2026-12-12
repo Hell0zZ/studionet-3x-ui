@@ -18,27 +18,36 @@ it.each([
   'http://demo:%zz@host:80',
   'https://demo:p@host:80',
   'host:80:user:',
+  'host:80:user:secret@other.example:1234',
+  'demo:1234:part:secret@host:80',
+  'host:80:user:secret\nother:1080:user:secret',
+  'demo:pass@proxy:1080\r\n',
+  'http://demo:pass%0Aother@proxy:1080',
+  'http://de%3Amo:pass@proxy:1080',
 ])('rejects %s', (raw) => expect(parseProxy(raw)).toBeNull());
 
-it('exports only the entry address and public REALITY parameters', async () => {
-  const { shareNode } = await import('@/pages/relay/share');
-  const result = shareNode(
-    {
-      label: '测试',
-      protocol: 'socks',
-      port: 443,
-      uuid: 'demo',
-      publicKey: 'public',
-      shortId: '1234',
-      sni: 'www.apple.com',
-    },
-    '203.0.113.1',
-  )!;
-  expect(result.link).toContain('vless://demo@203.0.113.1:443?');
-  expect(result.link).toContain('pbk=public');
-  expect(result.link).toContain('sid=1234');
-  expect(result.yaml).toContain('"udp":false');
-});
+it.each(['socks', 'http', 'direct'])(
+  'exports only TCP and public REALITY parameters for %s',
+  async (protocol) => {
+    const { shareNode } = await import('@/pages/relay/share');
+    const result = shareNode(
+      {
+        label: '测试',
+        protocol,
+        port: 443,
+        uuid: 'demo',
+        publicKey: 'public',
+        shortId: '1234',
+        sni: 'www.apple.com',
+      },
+      '203.0.113.1',
+    )!;
+    expect(result.link).toContain('vless://demo@203.0.113.1:443?');
+    expect(result.link).toContain('pbk=public');
+    expect(result.link).toContain('sid=1234');
+    expect(result.yaml).toContain('"udp":false');
+  },
+);
 
 import { publicEntry, subscriptionURL } from '@/pages/relay/address';
 it('accepts public addresses and rejects private, loopback, placeholder and invalid IPs', () => {

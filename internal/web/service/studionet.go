@@ -8,18 +8,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/google/uuid"
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
-	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
-	"gorm.io/gorm/logger"
 	"net"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 )
 
 type Policy struct {
@@ -34,7 +37,13 @@ type Observation struct {
 type StudioLine struct {
 	ID, Country string
 	Override    *Policy
+	Generation  uint64
 	Observation
+}
+
+func (l *StudioLine) invalidateProbe() {
+	l.Generation++
+	l.Observation = Observation{}
 }
 
 // Only the owner can request a link. Legacy digest-only grants remain valid.
@@ -69,13 +78,14 @@ type profile struct {
 }
 type StudioRequest struct {
 	Action, ID, Name, Scope, Filter, Entry, Country, Provider string
-	Strict                                                    bool
+	Strict, ClearOverride                                     bool
 }
 type studioRow struct {
 	ID         string         `json:"node_id"`
 	Name       string         `json:"name"`
 	Kind       string         `json:"type"`
 	Country    string         `json:"country"`
+	Observed   string         `json:"resolver_country,omitempty"`
 	IP         string         `json:"exit_ip"`
 	Checked    string         `json:"checked_at"`
 	Enabled    bool           `json:"enabled"`
@@ -90,7 +100,8 @@ type studioItem struct {
 	Millis                                       int
 	Override                                     bool
 	Checking                                     bool
-	key, fp                                      string
+	key, fp, remark                              string
+	generation                                   uint64
 	credentials                                  RelayResult
 }
 type studioView struct {
@@ -98,6 +109,7 @@ type studioView struct {
 	Running                          bool
 	Policies                         map[string]Policy
 	Nodes                            []studioItem
+	PreviewNodes                     []studioRow
 	Grants                           []model.StudioGrant
 }
 
@@ -109,7 +121,10 @@ var countryPattern = regexp.MustCompile("^[A-Z]{2}$")
 func digest(x string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(x))) }
 func studioDB() *gorm.DB     { return database.GetDB().Session(&gorm.Session{Logger: logger.Discard}) }
 func getProfile(db *gorm.DB, owner int) (profile, error) {
-	p := profile{Policies: map[string]Policy{"MY": {"quad9", true}}, Lines: map[string]*StudioLine{}}
+	p := profile{Policies: map[string]Policy{}, Lines: map[string]*StudioLine{}}
+	for _, country := range relayCountries {
+		p.Policies[country] = Policy{"quad9", true}
+	}
 	var r model.StudioProfile
 	err := db.First(&r, "owner = ?", owner).Error
 	if database.IsNotFound(err) {
@@ -145,89 +160,119 @@ func inScope(g model.StudioGrant, n studioRow) bool {
 	}
 	return n.Kind == "residential" && (g.Scope == "all" || g.Scope == "country" && g.Filter == n.Country)
 }
-func (p profile) inventory(db *gorm.DB, owner int, running bool, now time.Time) ([]studioItem, error) {
+
+// Xray rebuilds its client list from the normalized memberships, excluding depleted users.
+// Read only the identity fields needed to check the managed clients in a single query.
+type studioClientID struct {
+	InboundID         int
+	Email, UUID, Flow string
+}
+
+func studioClients(db *gorm.DB, ids []int) (map[studioClientID]bool, error) {
+	var rows []studioClientID
+	err := db.Table("client_inbounds AS ci").
+		Select("ci.inbound_id, c.email, c.uuid, ci.flow_override AS flow").
+		Joins("JOIN clients AS c ON c.id = ci.client_id").
+		Joins("LEFT JOIN client_traffics AS t ON t.inbound_id = ci.inbound_id AND t.email = c.email").
+		Where("ci.inbound_id IN ? AND c.enable = ? AND (t.id IS NULL OR t.enable = ?)", ids, true, true).
+		Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	clients := make(map[studioClientID]bool, len(rows))
+	for _, c := range rows {
+		clients[c] = true
+	}
+	return clients, nil
+}
+
+func studioApplied(live xray.InboundConfig, in model.Inbound, c model.Client) bool {
+	if live.Port != in.Port || live.Protocol != string(model.VLESS) {
+		return false
+	}
+	var clients struct{ Clients []model.Client }
+	// The generated config omits panel-only fields such as enable and subId.
+	if json.Unmarshal(live.Settings, &clients) != nil || len(clients.Clients) != 1 {
+		return false
+	}
+	got := clients.Clients[0]
+	if got.Email != c.Email || got.ID != c.ID || got.Flow != c.Flow {
+		return false
+	}
+	type stream struct {
+		Network, Security string
+		RealitySettings   map[string]any
+	}
+	var desired, actual stream
+	if json.Unmarshal([]byte(in.StreamSettings), &desired) != nil || json.Unmarshal(live.StreamSettings, &actual) != nil {
+		return false
+	}
+	// XrayService strips the UI's derived public key and client preferences before loading.
+	delete(desired.RealitySettings, "settings")
+	delete(actual.RealitySettings, "settings")
+	return reflect.DeepEqual(desired, actual)
+}
+
+// A managed row keeps its ID even if a legacy generic edit changed its tag.
+func managedStudioInbounds(db *gorm.DB) *gorm.DB {
+	return db.Model(&model.Inbound{}).Where("node_id IS NULL AND id IN (?)", db.Model(&model.StudioBinding{}).Select("inbound"))
+}
+
+func (p profile) inventory(db *gorm.DB, owner int, running bool, _ time.Time) ([]studioItem, error) {
 	var rows []model.Inbound
-	if e := db.Where("user_id = ? AND node_id IS NULL AND (tag LIKE ? OR tag IN ?)", owner, "in-relay-%", []string{"in-server-direct", "in-hk-direct"}).Order("id").Find(&rows).Error; e != nil {
+	if e := managedStudioInbounds(db).Where("user_id = ?", owner).Order("id").Find(&rows).Error; e != nil {
 		return nil, e
 	}
-	items := []studioItem{}
+	return p.studioItems(db, rows, running)
+}
+
+func (p profile) studioItems(db *gorm.DB, rows []model.Inbound, running bool) ([]studioItem, error) {
+	items := make([]studioItem, 0, len(rows))
 	if len(rows) == 0 {
 		return items, nil
 	}
+	ids := make([]int, 0, len(rows))
+	for _, in := range rows {
+		ids = append(ids, in.Id)
+	}
 	var bindings []model.StudioBinding
-	if err := db.Find(&bindings).Error; err != nil {
+	if err := db.Where("inbound IN ?", ids).Find(&bindings).Error; err != nil {
 		return nil, err
 	}
 	owned := map[int]model.StudioBinding{}
 	for _, b := range bindings {
 		owned[b.Inbound] = b
 	}
+	eligible, err := studioClients(db, ids)
+	if err != nil {
+		return nil, err
+	}
 	var setting model.Setting
 	if e := db.Where("key = ?", "xrayTemplateConfig").First(&setting).Error; e != nil {
 		return nil, e
 	}
-	var cfg struct {
-		Outbounds []json.RawMessage
-		Routing   struct {
-			Rules []struct {
-				InboundTag  []string
-				OutboundTag string
-				Disabled    bool
-			}
-		}
-	}
+	var cfg xray.Config
 	if json.Unmarshal([]byte(UnwrapXrayTemplateConfig(setting.Value)), &cfg) != nil {
 		return nil, errStudio
 	}
-	outs := map[string]string{}
-	for _, raw := range cfg.Outbounds {
-		var ob struct{ Tag, Protocol string }
-		if json.Unmarshal(raw, &ob) != nil {
-			return nil, errStudio
-		}
-		if ob.Protocol == "socks" || ob.Protocol == "http" || ob.Protocol == "freedom" && ob.Tag == "direct" {
-			outs[ob.Tag] = string(raw)
-		}
+	routes, err := parseStudioRoutes(&cfg)
+	if err != nil {
+		return nil, err
 	}
-	routes := map[string]string{}
-	for _, r := range cfg.Routing.Rules {
-		if !r.Disabled {
-			for _, t := range r.InboundTag {
-				if _, ok := routes[t]; !ok {
-					routes[t] = r.OutboundTag
-				}
-			}
-		}
-	}
-	var active map[string]int
-	liveOut := map[string]string{}
+	var active map[string]xray.InboundConfig
+	var liveRoutes *studioRoutes
 	if proc := currentXrayProcess(); running && proc != nil {
-		active = map[string]int{}
-		if cfg := proc.GetConfig(); cfg != nil {
-			var objects []json.RawMessage
-			if json.Unmarshal(cfg.OutboundConfigs, &objects) != nil {
-				return nil, errStudio
-			}
-			for _, raw := range objects {
-				var ob struct{ Tag string }
-				if json.Unmarshal(raw, &ob) != nil {
-					return nil, errStudio
-				}
-				liveOut[ob.Tag] = resourceHash(raw)
-			}
-			for _, i := range cfg.InboundConfigs {
-				active[i.Tag] = i.Port
+		active = map[string]xray.InboundConfig{}
+		if live := proc.GetConfig(); live != nil {
+			liveRoutes, _ = parseStudioRoutes(live)
+			for _, i := range live.InboundConfigs {
+				active[i.Tag] = i
 			}
 		}
 	}
 	for _, in := range rows {
-		var clients struct{ Clients []model.Client }
-		if json.Unmarshal([]byte(in.Settings), &clients) != nil || len(clients.Clients) != 1 || in.Protocol != model.VLESS {
-			continue
-		}
-		c := clients.Clients[0]
 		b, ok := owned[in.Id]
-		if !ok || b.Tag != in.Tag || b.Email != c.Email {
+		if !ok {
 			continue
 		}
 		key := b.Node
@@ -236,39 +281,75 @@ func (p profile) inventory(db *gorm.DB, owner int, running bool, now time.Time) 
 			l = &StudioLine{ID: key}
 			p.Lines[key] = l
 		}
-		country := l.Country
-		kind, target := "residential", strings.TrimPrefix(in.Tag, "in-")
-		if !strings.HasPrefix(in.Tag, "in-relay-") {
+		var clients struct{ Clients []model.Client }
+		var c model.Client
+		validClient := json.Unmarshal([]byte(in.Settings), &clients) == nil && len(clients.Clients) == 1
+		if validClient {
+			c = clients.Clients[0]
+		}
+		kind, target := "residential", studioTarget(b)
+		if target == "direct" {
 			kind = "server_direct"
-			target = "direct"
 		}
 		creds, e := studioCredentials(in)
-		n := studioItem{studioRow: studioRow{l.ID, in.Remark, kind, country, l.IP, l.Checked, in.Enable && c.Enable, "ready", p.policy(l), nil}, InboundID: in.Id, Failure: l.Failure, Resolver: l.Resolver, ResolverCountry: l.ResolverCountry, Evidence: l.Evidence, Millis: l.Millis, Override: l.Override != nil, key: key, credentials: creds}
-		n.fp = digest(fmt.Sprint(in.Port, in.StreamSettings, c.ID, outs[target], n.Country, n.DNS))
-		_, n.Checking = manualProbes.Load(n.ID)
-		if l.Fingerprint != n.fp {
-			n.Checked = ""
-			n.IP = ""
-			n.Failure = ""
-			n.Resolver = ""
-			n.ResolverCountry = ""
-			n.Evidence = ""
-			n.Millis = 0
+		n := studioItem{
+			studioRow: studioRow{ID: key, Name: studioLabel(in), Kind: kind, Country: l.Country, Enabled: in.Enable && (!validClient || c.Enable), Health: "ready", DNS: p.policy(l)},
+			InboundID: in.Id, Override: l.Override != nil, key: key, remark: in.Remark, generation: l.Generation, credentials: creds,
 		}
+		// Preserve checks from before generation tracking until a relevant setting changes.
+		fp := fmt.Sprint(in.Port, in.StreamSettings, c.ID, string(routes.outbounds[target]), n.Country, n.DNS)
+		if l.Generation != 0 {
+			fp += fmt.Sprintf("#%d", l.Generation)
+		}
+		n.fp = digest(fp)
+		if queued, ok := manualProbes.Load(n.ID); ok {
+			n.Checking = queued == n.fp
+			if !n.Checking {
+				manualProbes.CompareAndDelete(n.ID, queued)
+			}
+		}
+		if l.Fingerprint == n.fp {
+			n.Failure, n.Evidence, n.Millis = l.Failure, l.Evidence, l.Millis
+			if _, err := time.Parse(time.RFC3339, l.Checked); err == nil {
+				n.Checked = l.Checked
+				if net.ParseIP(l.IP) != nil {
+					n.IP = l.IP
+				}
+				if net.ParseIP(l.Resolver) != nil {
+					n.Resolver = l.Resolver
+					if countryPattern.MatchString(l.ResolverCountry) {
+						n.ResolverCountry = l.ResolverCountry
+					}
+				}
+			}
+		}
+		invalidPolicy := providers[n.DNS.Provider] == ""
+		if invalidPolicy {
+			n.DNS = Policy{"quad9", true}
+		}
+		if n.Country != "" && !countryPattern.MatchString(n.Country) {
+			n.Country, invalidPolicy = "", true
+		}
+		live, present := active[in.Tag]
 		switch {
+		case !in.Enable && present:
+			n.Health = "offline"
 		case !n.Enabled:
 			n.Health = "disabled"
-		case e != nil || routes[in.Tag] != target || outs[target] == "":
+		case invalidPolicy || e != nil || !validClient || in.Protocol != model.VLESS || b.Tag != in.Tag || b.Email != c.Email || !routes.validBinding(b):
 			n.Health = "failed"
-			n.Failure = "入站或路由异常"
+			n.Failure = "入站、DNS 或路由配置异常"
 			n.credentials = RelayResult{}
-		case !running || active != nil && (active[in.Tag] != in.Port || liveOut[target] != resourceHash(json.RawMessage(outs[target]))):
+		case !running || relayApplying(in.Id) || !eligible[studioClientID{in.Id, c.Email, c.ID, c.Flow}]:
+			n.Health = "offline"
+		case active != nil && (!present || !studioApplied(live, in, c) || liveRoutes == nil || !liveRoutes.validBinding(b) || liveRoutes.outboundHash(target) != routes.outboundHash(target)):
 			n.Health = "offline"
 		}
 		items = append(items, n)
 	}
 	return items, nil
 }
+
 func studioRead(db *gorm.DB, owner int, running bool, now time.Time) (studioView, profile, error) {
 	var inst model.StudioInstance
 	var v studioView
@@ -322,7 +403,7 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 		var g model.StudioGrant
 		var token string
 		policy := Policy{r.Provider, r.Strict}
-		if r.Provider != "" && providers[r.Provider] == "" {
+		if r.Provider != "" && (providers[r.Provider] == "" || r.ClearOverride) {
 			return errStudio
 		}
 		switch r.Action {
@@ -344,10 +425,11 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 						return errStudio
 					}
 				}
-				return nil
+				v.PreviewNodes, e = studioSubscriptionRows(db, v, g, time.Now(), false)
+				return e
 			}
 			r.Name = strings.TrimSpace(r.Name)
-			if !regexp.MustCompile(`^[\pL\pN_. -]{1,64}$`).MatchString(r.Name) || len(r.Entry) > 253 || net.ParseIP(r.Entry) == nil && !relayHost.MatchString(r.Entry) {
+			if !regexp.MustCompile(`^[\pL\pN_. -]{1,64}$`).MatchString(r.Name) || !studioHost(r.Entry) {
 				return errStudio
 			}
 			p.Entry = r.Entry
@@ -363,7 +445,7 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 				return e
 			}
 		case "entry":
-			if len(r.Entry) > 253 || net.ParseIP(r.Entry) == nil && !relayHost.MatchString(r.Entry) {
+			if !studioHost(r.Entry) {
 				return errStudio
 			}
 			p.Entry = r.Entry
@@ -371,7 +453,14 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 			if !exitCountry.MatchString(r.Country) || r.Provider == "" {
 				return errStudio
 			}
-			p.Policies[r.Country] = policy
+			if p.Policies[r.Country] != policy {
+				for _, l := range p.Lines {
+					if l != nil && l.Country == r.Country {
+						l.invalidateProbe()
+					}
+				}
+				p.Policies[r.Country] = policy
+			}
 		case "check", "all":
 			for i := range v.Nodes {
 				n := &v.Nodes[i]
@@ -386,6 +475,9 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 				if n.ID != r.ID {
 					continue
 				}
+				if relayApplying(n.InboundID) {
+					return errStudio
+				}
 				found = true
 				l := p.Lines[n.key]
 				if r.Action == "delete" {
@@ -395,7 +487,7 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 					delete(p.Lines, n.key)
 				}
 				if r.Action == "line" {
-					if r.Name != "" && r.Name != n.Name {
+					if r.Name != "" && r.Name != n.remark {
 						if !relayLabel.MatchString(r.Name) {
 							return errStudio
 						}
@@ -403,7 +495,7 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 						if db.Model(&model.Inbound{}).Where("user_id = ? AND remark = ?", owner, r.Name).Count(&count).Error != nil || count != 0 {
 							return errStudio
 						}
-						q := db.Model(&model.Inbound{}).Where("id = ? AND user_id = ? AND remark = ?", n.InboundID, owner, n.Name).Update("remark", r.Name)
+						q := db.Model(&model.Inbound{}).Where("id = ? AND user_id = ? AND remark = ?", n.InboundID, owner, n.remark).Update("remark", r.Name)
 						if q.Error != nil || q.RowsAffected != 1 {
 							return errStudio
 						}
@@ -411,11 +503,14 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 					if (n.Kind == "residential" && !exitCountry.MatchString(r.Country)) || (n.Kind == "server_direct" && r.Country != "") {
 						return errStudio
 					}
-					l.Country = r.Country
-
-					l.Override = nil
-					if n.Kind == "server_direct" && r.Provider != "" {
+					if n.Kind == "residential" || r.ClearOverride {
+						l.Override = nil
+					} else if r.Provider != "" {
 						l.Override = &policy
+					}
+					l.Country = r.Country
+					if l.Country != n.Country || p.policy(l) != n.DNS {
+						l.invalidateProbe()
 					}
 				}
 
@@ -485,6 +580,9 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 		}
 		v, _, e = studioRead(db, owner, running, time.Now())
 		v.Token = token
+		if e == nil && g.Scope == "server" && (r.Action == "saveServer" || r.Action == "rotate") {
+			v.PreviewNodes, e = studioSubscriptionRows(db, v, g, time.Now(), false)
+		}
 		return e
 	})
 	if err != nil {
@@ -494,7 +592,7 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 		found := false
 		for _, n := range v.Nodes {
 			if n.Checking && n.Health == "ready" && (r.Action == "all" || n.ID == r.ID) {
-				manualProbes.LoadOrStore(n.ID, struct{}{})
+				manualProbes.Store(n.ID, n.fp)
 				found = true
 			}
 		}
@@ -502,8 +600,11 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 			return studioView{}, errors.New("没有可检测的运行中线路")
 		}
 	}
-	if r.Action == "delete" && running {
-		new(XrayService).SetToNeedRestart()
+	if r.Action == "delete" {
+		manualProbes.Delete(r.ID)
+		if running {
+			new(XrayService).SetToNeedRestart()
+		}
 	}
 	if r.Action == "delete" || r.Action == "line" {
 		InvalidateSettingKey("xrayTemplateConfig")
@@ -512,6 +613,38 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 	}
 	return v, nil
 }
+
+// Preview and feed use the same scope and health checks. Only the authenticated feed
+// receives connection parameters. Keep Nodes limited to the current owner's editable rows.
+func studioSubscriptionRows(db *gorm.DB, v studioView, g model.StudioGrant, now time.Time, withCredentials bool) ([]studioRow, error) {
+	if g.Scope == "server" {
+		var others []int
+		if e := managedStudioInbounds(db).Distinct("user_id").Where("user_id <> ?", g.Owner).Order("user_id").Pluck("user_id", &others).Error; e != nil {
+			return nil, e
+		}
+		for _, id := range others {
+			other, _, e := studioRead(db, id, v.Running, now)
+			if e != nil {
+				return nil, e
+			}
+			v.Nodes = append(v.Nodes, other.Nodes...)
+		}
+	}
+	nodes := []studioRow{}
+	for _, n := range v.Nodes {
+		if !inScope(g, n.studioRow) {
+			continue
+		}
+		n.Observed = n.ResolverCountry
+		if withCredentials && n.Enabled && n.Health == "ready" {
+			c := n.credentials
+			n.Connection = map[string]any{"server": v.Entry, "port": c.Port, "uuid": c.UUID, "sni": c.SNI, "public_key": c.PublicKey, "short_id": c.ShortID, "protocol": "vless", "transport": "tcp", "security": "reality", "flow": "xtls-rprx-vision", "fingerprint": "chrome", "udp": false}
+		}
+		nodes = append(nodes, n.studioRow)
+	}
+	return nodes, nil
+}
+
 func StudioSnapshot(token string, running bool) (any, error) {
 	if len(token) != 52 {
 		return nil, ErrStudioAuth
@@ -530,32 +663,12 @@ func StudioSnapshot(token string, running bool) (any, error) {
 		}
 		now := time.Now().UTC().Truncate(time.Second)
 		v, _, err := studioRead(db, g.Owner, running, now)
-		if err != nil || v.Entry == "" {
+		if err != nil || !studioHost(v.Entry) {
 			return errStudio
 		}
-		if g.Scope == "server" {
-			var others []int
-			if e := db.Model(&model.Inbound{}).Distinct("user_id").Where("user_id <> ? AND node_id IS NULL AND (tag LIKE ? OR tag IN ?)", g.Owner, "in-relay-%", []string{"in-hk-direct", "in-server-direct"}).Order("user_id").Pluck("user_id", &others).Error; e != nil {
-				return e
-			}
-			for _, id := range others {
-				other, _, e := studioRead(db, id, running, now)
-				if e != nil {
-					return e
-				}
-				v.Nodes = append(v.Nodes, other.Nodes...)
-			}
-		}
-		nodes := []studioRow{}
-		for _, n := range v.Nodes {
-			if !inScope(g, n.studioRow) {
-				continue
-			}
-			if n.Health == "ready" {
-				c := n.credentials
-				n.Connection = map[string]any{"server": v.Entry, "port": c.Port, "uuid": c.UUID, "sni": c.SNI, "public_key": c.PublicKey, "short_id": c.ShortID, "protocol": "vless", "transport": "tcp", "security": "reality", "flow": "xtls-rprx-vision", "fingerprint": "chrome", "udp": false}
-			}
-			nodes = append(nodes, n.studioRow)
+		nodes, err := studioSubscriptionRows(db, v, g, now, true)
+		if err != nil {
+			return err
 		}
 		if v.ServerName == "" {
 			v.ServerName = v.Entry

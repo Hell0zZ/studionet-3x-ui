@@ -386,3 +386,13 @@
     padding-inline: 5px;
   }
 }
+
+.rl-mobile {
+  display: none;
+}
+@container (max-width: 760px) {
+  .rl-mobile {
+    display: inline;
+    color: var(--rl-muted);
+  }
+}

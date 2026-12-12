@@ -1,23 +1,244 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+
 	"github.com/google/uuid"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 	"gorm.io/gorm"
-	"slices"
-	"strings"
+	"gorm.io/gorm/clause"
 )
+
+const studioDeny = "studionet-deny"
+
+var errStudioRoute = errors.New("一键中转的入站、专属出站或路由发生冲突，请检查 Xray 模板")
 
 func resourceHash(raw json.RawMessage) string {
 	var v any
-	if json.Unmarshal(raw, &v) != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if dec.Decode(&v) != nil {
 		return ""
 	}
 	b, _ := json.Marshal(v)
 	return digest(string(b))
 }
+
+// Only the two explicit direct tags can reuse the server's freedom handler.
+// A missing hash never turns a residential binding into a direct one.
+func studioTarget(b model.StudioBinding) string {
+	if b.Tag == "in-server-direct" || b.Tag == "in-hk-direct" {
+		if b.OutboundHash == "" {
+			return "direct"
+		}
+	} else if strings.HasPrefix(b.Tag, "in-relay-") && b.OutboundHash != "" {
+		return strings.TrimPrefix(b.Tag, "in-")
+	}
+	return ""
+}
+
+type studioRule struct {
+	tags   []string
+	dest   string
+	simple bool
+}
+
+func readStudioRule(raw json.RawMessage) (studioRule, error) {
+	// Xray decodes into a struct, so a differently cased JSON key can still
+	// capture an inbound. Only canonical, unconditional rules can own a route.
+	var rule struct {
+		InboundTag  any
+		OutboundTag string
+	}
+	var fields map[string]any
+	if json.Unmarshal(raw, &rule) != nil || json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return studioRule{}, errStudioRoute
+	}
+	tags := readInboundTags(rule.InboundTag)
+	if rule.InboundTag != nil && tags == nil {
+		return studioRule{}, errStudioRoute
+	}
+	delete(fields, "enabled")
+	delete(fields, "comment")
+	delete(fields, "ruleTag")
+	simple := len(fields) == 3 && fields["type"] == "field" && fields["inboundTag"] != nil && fields["outboundTag"] == rule.OutboundTag
+	return studioRule{tags, rule.OutboundTag, simple}, nil
+}
+
+type studioRoutes struct {
+	protocols map[string]string
+	outbounds map[string]json.RawMessage
+	reserved  map[string]bool
+	rules     []studioRule
+}
+
+func parseStudioRoutes(cfg *xray.Config) (*studioRoutes, error) {
+	r := &studioRoutes{
+		protocols: map[string]string{},
+		outbounds: map[string]json.RawMessage{},
+		reserved:  map[string]bool{"api": true},
+	}
+	for _, in := range cfg.InboundConfigs {
+		r.reserved[in.Tag] = true
+	}
+	type tagged struct{ Tag string }
+	for _, section := range [][]byte{cfg.API, cfg.Metrics} {
+		var ob tagged
+		if len(section) > 0 && json.Unmarshal(section, &ob) != nil {
+			return nil, errStudioRoute
+		}
+		if ob.Tag != "" {
+			r.reserved[ob.Tag] = true
+		}
+	}
+	var reverse struct{ Bridges, Portals []tagged }
+	if len(cfg.Reverse) > 0 && json.Unmarshal(cfg.Reverse, &reverse) != nil {
+		return nil, errStudioRoute
+	}
+	for _, item := range append(reverse.Bridges, reverse.Portals...) {
+		r.reserved[item.Tag] = true
+	}
+	var outs []json.RawMessage
+	if len(cfg.OutboundConfigs) != 0 && json.Unmarshal(cfg.OutboundConfigs, &outs) != nil {
+		return nil, errStudioRoute
+	}
+	for _, raw := range outs {
+		var ob struct{ Tag, Protocol string }
+		if json.Unmarshal(raw, &ob) != nil {
+			return nil, errStudioRoute
+		}
+		if ob.Tag == "" {
+			continue
+		}
+		if _, seen := r.protocols[ob.Tag]; seen || r.reserved[ob.Tag] {
+			r.protocols[ob.Tag] = ""
+			delete(r.outbounds, ob.Tag)
+			continue
+		}
+		r.protocols[ob.Tag] = ob.Protocol
+		r.outbounds[ob.Tag] = raw
+	}
+	var routing map[string]json.RawMessage
+	if len(cfg.RouterConfig) > 0 && json.Unmarshal(stripDisabledRules(cfg.RouterConfig), &routing) != nil {
+		return nil, errStudioRoute
+	}
+	for key, raw := range routing {
+		// Reject shadow copies that might replace the checked list when
+		// encoding/json matches struct fields case-insensitively.
+		if strings.EqualFold(key, "rules") && key != "rules" || strings.EqualFold(key, "script") && string(raw) != `""` && string(raw) != "null" {
+			return nil, errStudioRoute
+		}
+	}
+	var rules []json.RawMessage
+	if raw := routing["rules"]; len(raw) > 0 && json.Unmarshal(raw, &rules) != nil {
+		return nil, errStudioRoute
+	}
+	for _, raw := range rules {
+		rule, err := readStudioRule(raw)
+		if err != nil {
+			return nil, err
+		}
+		r.rules = append(r.rules, rule)
+	}
+	return r, nil
+}
+
+func (r *studioRoutes) outboundHash(tag string) string {
+	if r == nil {
+		return ""
+	}
+	return resourceHash(r.outbounds[tag])
+}
+
+// Reconstruct the single-server outbound accepted at creation. This also
+// rejects previously imported chains, alternative servers and dialerProxy,
+// even if a legacy migration hashed that modified object as its baseline.
+func (r *studioRoutes) validOutbound(b model.StudioBinding) bool {
+	target := studioTarget(b)
+	if target == "direct" {
+		return r.protocols[target] == "freedom"
+	}
+	protocol := r.protocols[target]
+	if (protocol != "http" && protocol != "socks") || r.outboundHash(target) != b.OutboundHash {
+		return false
+	}
+	var ob struct {
+		Settings struct {
+			Servers []struct {
+				Address string
+				Port    int
+				Users   []struct{ User, Pass string }
+			}
+		}
+	}
+	if json.Unmarshal(r.outbounds[target], &ob) != nil || len(ob.Settings.Servers) != 1 {
+		return false
+	}
+	server := ob.Settings.Servers[0]
+	if len(server.Users) != 1 || server.Address == "" || server.Port < 1 || server.Port > 65535 {
+		return false
+	}
+	user := server.Users[0]
+	req := RelayRequest{Protocol: protocol, Host: server.Address, Port: server.Port, Username: user.User, Password: user.Pass}
+	return user.User != "" && user.Pass != "" && resourceHash(req.outbound(target)) == b.OutboundHash
+}
+
+// Walk active rules in Xray order. Before the dedicated catch-all only
+// unrelated inbounds and real blackholes are safe. A shared, conditional,
+// duplicate or diverted binding cannot be used, even as a later rule.
+func (r *studioRoutes) validBinding(b model.StudioBinding) bool {
+	if r == nil || !r.validOutbound(b) {
+		return false
+	}
+	target := studioTarget(b)
+	found := false
+	for _, rule := range r.rules {
+		if r.protocols[rule.dest] == "blackhole" {
+			continue
+		}
+		if slices.Contains(rule.tags, b.Tag) {
+			if found || !rule.simple || len(rule.tags) != 1 || rule.dest != target {
+				return false
+			}
+			found = true
+		} else if !found && len(rule.tags) == 0 || target != "direct" && rule.dest == target {
+			return false
+		}
+	}
+	return found
+}
+
+// Validate the template in the same transaction as its write, including
+// disabled nodes so that re-enabling cannot revive an unguarded route.
+func validateStudioTemplate(tx *gorm.DB, raw string) error {
+	var bindings []model.StudioBinding
+	if e := tx.Find(&bindings).Error; e != nil || len(bindings) == 0 {
+		return e
+	}
+	var cfg xray.Config
+	if json.Unmarshal([]byte(UnwrapXrayTemplateConfig(raw)), &cfg) != nil {
+		return errStudioRoute
+	}
+	routes, err := parseStudioRoutes(&cfg)
+	if err != nil {
+		return err
+	}
+	if _, exists := routes.protocols[studioDeny]; exists || routes.reserved[studioDeny] {
+		return errStudioRoute
+	}
+	for _, b := range bindings {
+		if routes.reserved[b.Tag] || !routes.validBinding(b) {
+			return errStudioRoute
+		}
+	}
+	return nil
+}
+
 func bindStudio(tx *gorm.DB, in model.Inbound, email, raw, country string) error {
 	b := model.StudioBinding{Inbound: in.Id, Tag: in.Tag, Email: email, Node: uuid.NewString()}
 	var cfg struct{ Outbounds []json.RawMessage }
@@ -33,7 +254,7 @@ func bindStudio(tx *gorm.DB, in model.Inbound, email, raw, country string) error
 			b.OutboundHash = resourceHash(ob)
 		}
 	}
-	if b.OutboundHash == "" && in.Tag != "in-server-direct" {
+	if studioTarget(b) == "" {
 		return errStudio
 	}
 	if err := tx.Create(&b).Error; err != nil || country == "" {
@@ -50,11 +271,11 @@ func bindStudio(tx *gorm.DB, in model.Inbound, email, raw, country string) error
 // Only disabled, exclusively owned resources can be removed. Refuse external references.
 func removeStudio(db *gorm.DB, owner int, n studioItem) error {
 	var b model.StudioBinding
-	if db.First(&b, "inbound = ? AND node = ?", n.InboundID, n.ID).Error != nil {
+	if db.First(&b, "inbound = ? AND node = ?", n.InboundID, n.ID).Error != nil || relayApplying(n.InboundID) {
 		return errStudio
 	}
 	var in model.Inbound
-	if db.First(&in, "id = ? AND user_id = ? AND enable = ? AND tag = ?", n.InboundID, owner, false, b.Tag).Error != nil {
+	if db.Clauses(clause.Locking{Strength: "UPDATE"}).First(&in, "id = ? AND user_id = ? AND enable = ? AND tag = ?", n.InboundID, owner, false, b.Tag).Error != nil {
 		return errStudio
 	}
 	var old model.Setting
@@ -67,29 +288,22 @@ func removeStudio(db *gorm.DB, owner int, n studioItem) error {
 	if json.Unmarshal([]byte(UnwrapXrayTemplateConfig(old.Value)), &cfg) != nil || json.Unmarshal(cfg["routing"], &routing) != nil || json.Unmarshal(routing["rules"], &rules) != nil || json.Unmarshal(cfg["outbounds"], &outs) != nil {
 		return errStudio
 	}
-	target := strings.TrimPrefix(b.Tag, "in-")
-	if b.OutboundHash == "" {
-		target = "direct"
+	target := studioTarget(b)
+	if target == "" {
+		return errStudio
 	}
 	idx := -1
 	for i, raw := range rules {
-		var r struct {
-			InboundTag  []string
-			OutboundTag string
-		}
-		if json.Unmarshal(raw, &r) != nil {
+		rule, err := readStudioRule(raw)
+		if err != nil {
 			return errStudio
 		}
-		if slices.Contains(r.InboundTag, b.Tag) {
-			var fields map[string]any
-			if json.Unmarshal(raw, &fields) != nil || len(fields) != 3 || fields["type"] != "field" {
-				return errStudio
-			}
-			if idx != -1 || len(r.InboundTag) != 1 || r.OutboundTag != target {
+		if slices.Contains(rule.tags, b.Tag) {
+			if idx != -1 || !rule.simple || len(rule.tags) != 1 || rule.dest != target {
 				return errStudio
 			}
 			idx = i
-		} else if r.OutboundTag == target && target != "direct" {
+		} else if rule.dest == target && target != "direct" {
 			return errStudio
 		}
 	}
@@ -113,87 +327,112 @@ func removeStudio(db *gorm.DB, owner int, n studioItem) error {
 	if q.Error != nil || q.RowsAffected != 1 {
 		return errStudio
 	}
-	if e := new(InboundService).deleteInboundRow(db, in.Id); e != nil {
-		return e
-	}
-	return nil
-}
-func strconvQuote(s string) string { b, _ := json.Marshal(s); return string(b) }
-
-// Quarantine orphaned or diverted managed inbounds. Keep existing security rules first.
-func protectStudio(cfg *xray.Config) error {
-	var bindings []model.StudioBinding
-	if e := studioDB().Find(&bindings).Error; e != nil {
-		return e
-	}
-	if len(bindings) == 0 {
-		return nil
-	}
-	var routing map[string]json.RawMessage
-	var rules, outs []json.RawMessage
-	if json.Unmarshal(cfg.RouterConfig, &routing) != nil || json.Unmarshal(routing["rules"], &rules) != nil || json.Unmarshal(cfg.OutboundConfigs, &outs) != nil {
+	del := db.Where("node = ? AND tag = ? AND email = ? AND outbound_hash = ?", b.Node, b.Tag, b.Email, b.OutboundHash).Delete(&b)
+	if del.Error != nil || del.RowsAffected != 1 {
 		return errStudio
 	}
-	protocols := map[string]string{}
-	for _, raw := range outs {
-		var ob struct{ Tag, Protocol string }
-		if json.Unmarshal(raw, &ob) != nil {
-			return errStudio
-		}
-		protocols[ob.Tag] = ob.Protocol
+	if err := new(InboundService).deleteInboundRow(db, in.Id); err != nil {
+		return err
 	}
-	owned := map[string]string{}
-	for _, b := range bindings {
-		target := strings.TrimPrefix(b.Tag, "in-")
-		if b.OutboundHash == "" {
-			target = "direct"
+	// The ordinary panel keeps detached clients. Remove only the generated
+	// credential when it is still the original account and has no other links.
+	var settings struct{ Clients []model.Client }
+	if json.Unmarshal([]byte(in.Settings), &settings) != nil || len(settings.Clients) != 1 || settings.Clients[0].Email != b.Email {
+		return nil
+	}
+	credential := db.Where("email = ? AND uuid = ? AND NOT EXISTS (SELECT 1 FROM client_inbounds WHERE client_id = clients.id)", b.Email, settings.Clients[0].ID).Delete(&model.ClientRecord{})
+	if credential.Error != nil || credential.RowsAffected == 0 {
+		return credential.Error
+	}
+	return db.Where("inbound_id = ? AND email = ?", in.Id, b.Email).Delete(&xray.ClientTraffic{}).Error
+}
+
+func strconvQuote(s string) string { b, _ := json.Marshal(s); return string(b) }
+
+// Inspect both sides of the ownership link. An old panel may have renamed
+// the DB inbound or lost its binding; neither may fall through as ordinary
+// traffic simply because the old tag is absent.
+func protectStudio(cfg *xray.Config) error {
+	type owner struct {
+		model.StudioBinding
+		CurrentTag string
+		Port       int
+		Enable     bool
+	}
+	var owners []owner
+	if err := studioDB().Table("studio_bindings AS b").
+		Select("b.*, i.tag AS current_tag, i.port, i.enable").
+		Joins("LEFT JOIN inbounds AS i ON i.id = b.inbound AND i.node_id IS NULL").
+		Scan(&owners).Error; err != nil {
+		return err
+	}
+	owned := make(map[string]owner, len(owners))
+	emails := make(map[string]bool, len(owners))
+	invalid := map[string]bool{}
+	for _, b := range owners {
+		if _, exists := owned[b.Tag]; exists || b.Tag != b.CurrentTag || !b.Enable {
+			invalid[b.Tag] = true
+			if b.CurrentTag != "" {
+				invalid[b.CurrentTag] = true
+			}
 		}
-		owned[b.Tag] = target
+		owned[b.Tag] = b
+		if b.Email != "" {
+			emails[b.Email] = true
+		}
+	}
+	seen := make(map[string]bool, len(cfg.InboundConfigs))
+	for _, in := range cfg.InboundConfigs {
+		if _, managed := owned[in.Tag]; managed && seen[in.Tag] {
+			invalid[in.Tag] = true
+		}
+		seen[in.Tag] = true
+	}
+	var routes *studioRoutes
+	if len(owners) > 0 {
+		// Ambiguous template: quarantine the managed listeners only.
+		routes, _ = parseStudioRoutes(cfg)
+		if routes != nil {
+			if _, exists := routes.protocols[studioDeny]; exists || routes.reserved[studioDeny] {
+				routes = nil
+			}
+		}
 	}
 	var tags []string
 	cfg.InboundConfigs = slices.DeleteFunc(cfg.InboundConfigs, func(in xray.InboundConfig) bool {
-		target, ok := owned[in.Tag]
-		if !ok {
-			return false
-		}
-		if target == "direct" {
-			if protocols[target] != "freedom" {
-				return true
-			}
-		} else if protocols[target] != "http" && protocols[target] != "socks" {
+		if invalid[in.Tag] {
 			return true
 		}
-		for _, raw := range rules {
-			var r map[string]any
-			if json.Unmarshal(raw, &r) != nil {
-				return true
+		b, ok := owned[in.Tag]
+		if !ok {
+			if in.Protocol == string(model.VLESS) {
+				var settings struct{ Clients []struct{ Email string } }
+				_ = json.Unmarshal(in.Settings, &settings)
+				for _, c := range settings.Clients {
+					if emails[c.Email] || strings.HasPrefix(in.Tag, "in-relay-") && strings.HasPrefix(c.Email, "relay-") && len(c.Email) == 18 {
+						return true
+					}
+				}
 			}
-			t := readInboundTags(r["inboundTag"])
-			if len(t) > 0 && !slices.Contains(t, in.Tag) {
-				continue
-			}
-			dest, _ := r["outboundTag"].(string)
-			if protocols[dest] == "blackhole" {
-				continue
-			}
-			if dest != target || len(t) != 1 || len(r) != 3 || r["type"] != "field" {
-				return true
-			}
-			tags = append(tags, in.Tag)
 			return false
 		}
-		return true
+		if in.Port != b.Port || in.Protocol != string(model.VLESS) || !routes.validBinding(b.StudioBinding) {
+			return true
+		}
+		tags = append(tags, in.Tag)
+		return false
 	})
 	if len(tags) == 0 {
 		return nil
 	}
-	const block = "studionet-deny"
-	if protocols[block] != "" {
-		return errStudio
+	var routing map[string]json.RawMessage
+	var rules, outs []json.RawMessage
+	if json.Unmarshal(stripDisabledRules(cfg.RouterConfig), &routing) != nil || json.Unmarshal(routing["rules"], &rules) != nil || json.Unmarshal(cfg.OutboundConfigs, &outs) != nil {
+		return errStudioRoute
 	}
 	outs = append(outs, json.RawMessage(`{"tag":"studionet-deny","protocol":"blackhole"}`))
 	deny := func(k, v string) json.RawMessage {
-		b, _ := json.Marshal(map[string]any{"type": "field", "inboundTag": tags, "outboundTag": block, k: v})
+		b, _ := json.Marshal(map[string]any{"type": "field", "inboundTag": tags, "outboundTag": studioDeny, k: v})
 		return b
 	}
 	rules = append([]json.RawMessage{deny("network", "udp"), deny("port", "53")}, rules...)

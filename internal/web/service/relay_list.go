@@ -3,12 +3,16 @@ package service
 import (
 	"crypto/ecdh"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"strings"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/google/uuid"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 type RelaySummary struct {
@@ -30,31 +34,28 @@ func ReadRelays(userID, id int) (any, error) {
 		return nil, errRelayRead
 	}
 	raw, err := new(SettingService).GetXrayConfigTemplate()
-	var cfg struct {
-		Outbounds []struct{ Tag, Protocol string }
-		Routing   struct {
-			Rules []struct {
-				InboundTag  any
-				OutboundTag string
-			}
-		}
-	}
+	var cfg xray.Config
 	if err != nil || json.Unmarshal([]byte(UnwrapXrayTemplateConfig(raw)), &cfg) != nil {
 		return nil, errRelayRead
 	}
-	protocols := map[string]string{}
-	for _, ob := range cfg.Outbounds {
-		protocols[ob.Tag] = ob.Protocol
+	routes, err := parseStudioRoutes(&cfg)
+	if err != nil {
+		return nil, errRelayRead
 	}
+	protocols := routes.protocols
 	targets := map[string]string{}
-	for _, rule := range cfg.Routing.Rules {
-		for _, tag := range readInboundTags(rule.InboundTag) {
+	for _, rule := range routes.rules {
+		if protocols[rule.dest] == "blackhole" {
+			continue
+		}
+		for _, tag := range rule.tags {
 			if _, found := targets[tag]; !found {
-				targets[tag] = rule.OutboundTag
+				targets[tag] = rule.dest
 			}
 		}
 	}
-	q := database.GetDB().Where("user_id = ? AND node_id IS NULL AND (tag LIKE ? OR tag IN ?)", userID, "in-relay-%", []string{"in-hk-direct", "in-server-direct"})
+	db := studioDB()
+	q := db.Where("user_id = ? AND node_id IS NULL AND (tag LIKE ? OR tag IN ? OR id IN (?))", userID, "in-relay-%", []string{"in-hk-direct", "in-server-direct"}, db.Model(&model.StudioBinding{}).Select("inbound"))
 	if id > 0 {
 		q = q.Where("id = ?", id)
 	} else {
@@ -66,18 +67,19 @@ func ReadRelays(userID, id int) (any, error) {
 	}
 	bindings := map[int]model.StudioBinding{}
 	var profileData profile
-	if id == 0 && len(rows) > 0 {
-		db := studioDB()
-		profileData, err = getProfile(db, userID)
-		if err != nil {
-			return nil, errRelayRead
+	if len(rows) > 0 {
+		if id == 0 {
+			profileData, err = getProfile(db, userID)
+			if err != nil {
+				return nil, errRelayRead
+			}
 		}
 		ids := make([]int, 0, len(rows))
 		for _, in := range rows {
 			ids = append(ids, in.Id)
 		}
 		var owned []model.StudioBinding
-		if db.Select("inbound", "node", "tag").Where("inbound IN ?", ids).Find(&owned).Error != nil {
+		if db.Where("inbound IN ?", ids).Find(&owned).Error != nil {
 			return nil, errRelayRead
 		}
 		for _, b := range owned {
@@ -96,9 +98,13 @@ func ReadRelays(userID, id int) (any, error) {
 		} else if strings.HasPrefix(in.Tag, "in-relay-") && target == strings.TrimPrefix(in.Tag, "in-") && (protocols[target] == "socks" || protocols[target] == "http") {
 			protocol = protocols[target]
 		}
+		b, managed := bindings[in.Id]
+		if managed && (b.Tag != in.Tag || !routes.validBinding(b)) {
+			protocol = ""
+		}
 		if id == 0 {
-			row := RelaySummary{ID: in.Id, Label: in.Remark, Port: in.Port, Inbound: in.Protocol, Protocol: protocol, Enabled: in.Enable}
-			if b, ok := bindings[in.Id]; ok && b.Tag == in.Tag {
+			row := RelaySummary{ID: in.Id, Label: studioLabel(in), Port: in.Port, Inbound: in.Protocol, Protocol: protocol, Enabled: in.Enable}
+			if managed {
 				row.NodeID = b.Node
 				if l := profileData.Lines[b.Node]; l != nil {
 					row.Country = l.Country
@@ -107,7 +113,7 @@ func ReadRelays(userID, id int) (any, error) {
 			list = append(list, row)
 			continue
 		}
-		if protocol == "" {
+		if protocol == "" || relayApplying(in.Id) {
 			return nil, errRelayRead
 		}
 		return studioCredentials(in)
@@ -119,12 +125,23 @@ func ReadRelays(userID, id int) (any, error) {
 	return list, nil
 }
 
+func studioLabel(in model.Inbound) string {
+	if strings.TrimSpace(in.Remark) == "" {
+		return fmt.Sprintf("节点-%d", in.Id)
+	}
+	return in.Remark
+}
+
+func studioHost(host string) bool {
+	return len(host) <= 253 && (net.ParseIP(host) != nil || relayHost.MatchString(host))
+}
+
 func studioCredentials(in model.Inbound) (RelayResult, error) {
 	var settings struct {
 		Clients  []model.Client
 		Accounts []struct{ User, Pass string }
 	}
-	if json.Unmarshal([]byte(in.Settings), &settings) != nil {
+	if in.Port < 1 || in.Port > 65535 || json.Unmarshal([]byte(in.Settings), &settings) != nil {
 		return RelayResult{}, errRelayRead
 	}
 	result := RelayResult{Port: in.Port}
@@ -143,12 +160,20 @@ func studioCredentials(in model.Inbound) (RelayResult, error) {
 				ServerNames, ShortIds []string
 			}
 		}
-		if json.Unmarshal([]byte(in.StreamSettings), &stream) != nil || stream.Security != "reality" || (stream.Network != "tcp" && stream.Network != "raw") || len(settings.Clients) != 1 || settings.Clients[0].Flow != "xtls-rprx-vision" || settings.Clients[0].ID == "" {
+		if json.Unmarshal([]byte(in.StreamSettings), &stream) != nil || stream.Security != "reality" || (stream.Network != "tcp" && stream.Network != "raw") || len(settings.Clients) != 1 || settings.Clients[0].Flow != "xtls-rprx-vision" || in.DisableFlow {
 			return RelayResult{}, errRelayRead
 		}
 		reality := stream.RealitySettings
 		key, e := base64.RawURLEncoding.DecodeString(reality.PrivateKey)
-		if e != nil || len(reality.ServerNames) == 0 || len(reality.ShortIds) == 0 {
+		if e != nil || len(reality.ServerNames) == 0 || !studioHost(reality.ServerNames[0]) || len(reality.ShortIds) == 0 {
+			return RelayResult{}, errRelayRead
+		}
+		// The subscription client requires a canonical UUID and a nonempty 1–8 byte Short ID.
+		id, short := settings.Clients[0].ID, reality.ShortIds[0]
+		if len(id) != 36 || uuid.Validate(id) != nil || len(short) == 0 || len(short) > 16 {
+			return RelayResult{}, errRelayRead
+		}
+		if _, e := hex.DecodeString(short); e != nil {
 			return RelayResult{}, errRelayRead
 		}
 		priv, e := ecdh.X25519().NewPrivateKey(key)
@@ -156,8 +181,8 @@ func studioCredentials(in model.Inbound) (RelayResult, error) {
 			return RelayResult{}, errRelayRead
 		}
 		result.PublicKey = base64.RawURLEncoding.EncodeToString(priv.PublicKey().Bytes())
-		result.UUID = settings.Clients[0].ID
-		result.ShortID = reality.ShortIds[0]
+		result.UUID = id
+		result.ShortID = short
 		result.SNI = reality.ServerNames[0]
 	default:
 		return RelayResult{}, errRelayRead

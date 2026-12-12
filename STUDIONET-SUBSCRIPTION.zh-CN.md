@@ -20,18 +20,19 @@
 
 ## 手动检测与发布
 
-health=ready 表示已启用且入站、出站、运行配置满足发布条件，不保证网络可达。出口和 DNS 仅手动检测。未检测时 exit_ip、checked_at 可以为空，软路由仍应按 server_id 与 node_id 接收线路。不得因检测历史为空、时间较旧或出口 IP 变化自行切换线路。快照 expires_at 仍用于识别订阅拉取中断，与手动检测时间无关。
+health=ready 表示已启用且入站、出站、运行配置满足发布条件，不保证网络可达。出口和 DNS 仅手动检测。未检测时 exit_ip、checked_at 可以为空，软路由仍应按 server_id 与 node_id 接收线路。住宅节点的 SOCKS5 或 HTTP 上游故障时，连接失败，不切换至服务器直连、本地直连或其他节点。不得因检测历史为空、时间较旧或出口 IP 变化自行切换线路。快照 expires_at 仍用于识别订阅拉取中断，与手动检测时间无关。
 
 ## 完整快照
 
-见 [正常](examples/studionet/ok.json)、[停用](examples/studionet/disabled.json)、[清空](examples/studionet/empty.json)。示例均为虚构数据，时间固定。除 connection 外下列字段必填，不使用 null。
+见 [正常](examples/studionet/ok.json)、[停用](examples/studionet/disabled.json)、[清空](examples/studionet/empty.json)。示例均为虚构数据，时间固定。除 connection、resolver_country 外下列字段必填，不使用 null。
 
 - schema_version 为整数 1，complete 必须为布尔 true。server_id 和 node_id 为 UUID 字符串，用二者联合绑定。revision 为 [server_name, nodes] 紧凑 JSON 的 SHA256 十六进制字符串，仅判等。generated_at 和 expires_at 为 UTC RFC3339 字符串，有效期 30 分钟。nodes 为数组，ID 不得重复。
-- name、type（residential 或 server_direct）、country（两位大写国家代码）、exit_ip、checked_at、health 均为字符串。未知国家、出口或未测时间用空串。enabled 为管理开关布尔值。仅 enabled 且 health 为 ready 才允许连接。其他状态如 pending、disabled、offline、failed、changed、unknown、stale 均须阻断且无 connection。
+- name、type（residential 或 server_direct）、country（两位大写国家代码）、exit_ip、checked_at、health 均为字符串。未知国家、出口或未测时间用空串。enabled 为管理开关布尔值。仅 enabled 且 health 为 ready 才允许连接。其他状态如 applying、pending、disabled、offline、failed、changed、unknown、stale 均须阻断且无 connection。
 - 新建住宅线路必须指定 country，支持 US、ID、GB、VN、TH、MY、PH、ES、MX、DE、FR、IT、BR、JP、SG、AT、BE、NL、PL、PT。直连和未补录的历史线路允许为空。不要通过出口 IP 推断或覆盖 country。已选国家的节点自动使用该国家策略，忽略旧的线路级覆盖设置，未配置时采用 Quad9。修改国家后按最新订阅更新节点 DNS 和缓存。
+- 可选的 resolver_country 表示手动检测到的 DNS 解析器国家，缺失表示未知。不要用它覆盖 country。公共 DNS 的实际服务地点可能不同，检测结果不影响订阅。
 - dns 为对象，provider 为 quad9、google 或 cloudflare，strict 为布尔值。客户端为每个节点独立建立 DoH 和缓存，分别指定 dns.quad9.net/9.9.9.9、dns.google/8.8.8.8、cloudflare-dns.com/1.1.1.1。使用 HTTPS 443 /dns-query，经同一节点 TCP 连接指定 IP，以域名校验证书，禁止系统解析和其他线路兜底。接管设备 TCP/UDP 53 后转换为 DoH。禁用未接管 IPv6 和 UDP，应用自带加密 DNS 需客户端策略另行限制。服务端无法单独保证手机 DNS。
 - connection 对象仅 ready 时必填。server 为公网入口主机名或裸 IP，port 为整数 1–65535，uuid、sni、public_key、short_id、protocol、transport、security、flow、fingerprint 均为非空字符串，固定值见示例。udp 为 false。server_direct 仍需连接远端，绝不映射本地 DIRECT。
 
 ## 同步约定
 
-每 5 分钟串行刷新，拒绝过期、倒序、来源变化和不完整数据。未知版本拒收，v1 允许附加字段。200 验证通过后原子替换该来源，缺失、停用、移出范围或完整空数组均阻断并保留原绑定。来源 ID 变化须人工确认。401（缺失、轮换、停用、撤销或无效令牌，[示例](examples/studionet/revoked.json)）立即阻断。旧版返回 403 https_required 时提示使用 HTTPS。503 [示例](examples/studionet/error.json)、超时、证书错误、解析错误及其他异常保留上次有效配置，告警并以 30 秒至 5 分钟退避，过期阻断。服务器和软路由需校时。
+当前配套软路由通常在快照到期前 30 秒续订（30 分钟有效期下约 29 分 30 秒），也可手动刷新。拒绝过期、倒序、来源变化和不完整数据。未知版本拒收，v1 允许附加字段。200 验证通过后原子替换该来源，缺失、停用、移出范围或完整空数组均阻断并保留原绑定。来源 ID 变化须人工确认。401（缺失、轮换、停用、撤销或无效令牌，[示例](examples/studionet/revoked.json)）立即阻断。旧版返回 403 https_required 时提示使用 HTTPS。503 [示例](examples/studionet/error.json)、超时、证书错误、解析错误及其他异常保留上次有效配置，告警并以 30 秒至 5 分钟退避，过期阻断。服务器和软路由需校时。

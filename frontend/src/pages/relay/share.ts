@@ -50,7 +50,7 @@ export function shareNode(node: RelayNode, address: string) {
     servername: sni,
     'client-fingerprint': 'chrome',
     'reality-opts': { 'public-key': publicKey, 'short-id': shortId },
-    udp: node.protocol === 'direct',
+    udp: false,
   };
   const group = label === 'PROXY' ? 'RELAY' : 'PROXY';
   const yaml = [

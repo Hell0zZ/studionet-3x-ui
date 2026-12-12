@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 export COPYFILE_DISABLE=1
-name=studionet-2026.12.10-rc6-source.tar.gz
+name=studionet-2026.12.12-rc7-source.tar.gz
 mkdir -p build
 git ls-files -z --cached --others --exclude-standard -- . ':!build' ':!frontend/node_modules' ':!internal/web/dist' > build/studionet-files.list
 tar -czf "build/$name" --null -T build/studionet-files.list

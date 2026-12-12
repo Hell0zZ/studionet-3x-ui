@@ -10,21 +10,22 @@ var routingMatcherKeys = []string{
 	"source", "sourceIP", "localIP", "user", "vlessRoute", "protocol", "attrs", "process",
 }
 
+// Xray's conf.StringList splits only scalar strings, without trimming.
+// Array elements are literal tags (even if they contain commas).
 func readInboundTags(raw any) []string {
 	switch tags := raw.(type) {
 	case []string:
 		return append([]string(nil), tags...)
 	case string:
-		if tags == "" {
-			return nil
-		}
-		return []string{tags}
+		return strings.Split(tags, ",")
 	case []any:
-		out := make([]string, 0, len(tags))
-		for _, item := range tags {
-			if s, ok := item.(string); ok && s != "" {
-				out = append(out, s)
+		out := make([]string, len(tags))
+		for i, item := range tags {
+			tag, ok := item.(string)
+			if !ok && item != nil {
+				return nil
 			}
+			out[i] = tag
 		}
 		return out
 	default:

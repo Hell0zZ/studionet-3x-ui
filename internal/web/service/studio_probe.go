@@ -6,6 +6,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/miekg/dns"
 	// Xray builds an inbound manager even for a probe with no listeners.
@@ -14,12 +21,7 @@ import (
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/infra/conf"
 	_ "github.com/xtls/xray-core/transport/internet/reality"
-	"io"
-	"net"
-	"net/http"
-	"strings"
-	"sync"
-	"time"
+	"gorm.io/gorm"
 )
 
 var providers = map[string]string{"quad9": "dns.quad9.net", "google": "dns.google", "cloudflare": "cloudflare-dns.com"}
@@ -194,7 +196,7 @@ func StudioSweep(ctx context.Context) {
 		return
 	}
 	var owners []int
-	if studioDB().Model(&model.Inbound{}).Distinct("user_id").Where("tag LIKE ? OR tag IN ?", "in-relay-%", []string{"in-server-direct", "in-hk-direct"}).Pluck("user_id", &owners).Error != nil {
+	if managedStudioInbounds(studioDB()).Distinct("user_id").Pluck("user_id", &owners).Error != nil {
 		return
 	}
 	var wg sync.WaitGroup
@@ -214,7 +216,7 @@ func StudioSweep(ctx context.Context) {
 				continue
 			}
 			if n.Health != "ready" || n.credentials.UUID == "" {
-				manualProbes.Delete(n.ID)
+				manualProbes.CompareAndDelete(n.ID, n.fp)
 				continue
 			}
 			select {
@@ -226,8 +228,11 @@ func StudioSweep(ctx context.Context) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				defer manualProbes.Delete(n.ID)
+				defer manualProbes.CompareAndDelete(n.ID, n.fp)
 				defer func() { <-slots }()
+				if queued, ok := manualProbes.Load(n.ID); !ok || queued != n.fp {
+					return
+				}
 				o := retryStudioProbe(ctx, n, measureStudio)
 				if ctx.Err() == nil {
 					storeObservation(owner, n, o)
@@ -240,15 +245,25 @@ func StudioSweep(ctx context.Context) {
 func storeObservation(owner int, n studioItem, o Observation) error {
 	studioLock.Lock()
 	defer studioLock.Unlock()
-	db := studioDB()
-	p, e := getProfile(db, owner)
-	if e != nil {
-		return e
-	}
-	l := p.Lines[n.key]
-	if l == nil || l.ID != n.ID || l.Country != n.Country || p.policy(l) != n.DNS {
-		return errStudio
-	}
-	l.Observation = o
-	return saveProfile(db, owner, p)
+	return studioDB().Transaction(func(db *gorm.DB) error {
+		p, e := getProfile(db, owner)
+		if e != nil {
+			return e
+		}
+		l := p.Lines[n.key]
+		if l == nil || l.ID != n.ID || l.Generation != n.generation || n.fp == "" || o.Fingerprint != n.fp {
+			return errStudio
+		}
+		// A replaced inbound, client or outbound may have changed outside the profile.
+		var in model.Inbound
+		if e := managedStudioInbounds(db).Where("id = ? AND user_id = ?", n.InboundID, owner).First(&in).Error; e != nil {
+			return e
+		}
+		current, err := p.studioItems(db, []model.Inbound{in}, true)
+		if err != nil || len(current) != 1 || current[0].ID != n.ID || current[0].fp != n.fp || current[0].Health != "ready" {
+			return errStudio
+		}
+		l.Observation = o
+		return saveProfile(db, owner, p)
+	})
 }

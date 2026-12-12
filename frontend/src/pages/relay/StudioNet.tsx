@@ -9,7 +9,8 @@ import {
   CheckOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
-import { ClipboardManager, HttpUtil } from '@/utils';
+import { HttpUtil } from '@/utils';
+import { copyLink } from './CopyLink';
 
 type DNS = { provider: string; strict: boolean };
 export type NodeInfo = {
@@ -26,6 +27,7 @@ export type NodeInfo = {
 
   Resolver: string;
   ResolverCountry: string;
+  resolver_country?: string;
   Evidence: string;
   Failure: string;
   Millis: number;
@@ -46,6 +48,7 @@ type View = {
   Running: boolean;
   Token: string;
   Nodes: NodeInfo[];
+  PreviewNodes?: NodeInfo[];
   Grants: Grant[];
 };
 export const health: Record<string, string> = {
@@ -54,7 +57,8 @@ export const health: Record<string, string> = {
   pending: '待检测',
   disabled: '已停用',
   offline: '内核离线',
-  failed: '未通过',
+  applying: '正在应用',
+  failed: '配置异常',
   unknown: '待核验',
   stale: '检测过期',
 };
@@ -62,9 +66,11 @@ type EditableNode = Pick<NodeInfo, 'name' | 'type' | 'country' | 'node_id' | 'en
 export type NodeEditor = { edit: (n: EditableNode) => void };
 export default function StudioNet({
   reload,
+  onEntry,
   ref,
 }: {
   reload?: () => Promise<void>;
+  onEntry: (entry: string) => void;
   ref?: Ref<NodeEditor>;
 }) {
   const [open, setOpen] = useState(false),
@@ -106,9 +112,14 @@ export default function StudioNet({
     );
     if (!res.success || !res.obj) {
       setBusy(false);
-      setError(res.msg || '读取失败');
+      setError(
+        Action === 'delete'
+          ? '删除失败。请确认节点已停用，且专属出站和路由没有被修改或被其他规则引用。'
+          : res.msg || '读取失败，请刷新重试。',
+      );
       return;
     }
+    if (res.obj.Entry) onEntry(res.obj.Entry);
     if (!open && (Action === 'line' || Action === 'delete')) {
       setLine(undefined);
       await reload?.();
@@ -142,10 +153,12 @@ export default function StudioNet({
     setCountry(n.type === 'server_direct' ? '' : n.country);
   }
   const link = url && view?.Token ? url + '#token=' + view.Token : '';
+  const preview = view?.PreviewNodes ?? view?.Nodes ?? [];
+  const ready = preview.filter((n) => n.health === 'ready').length;
   const grants = view && (
     <div className="sn-simple">
       <Typography.Text type="secondary">
-        每台服务器一个订阅链接，自动同步全部节点，包括服务器直连和以后新增的节点。
+        每台服务器一个订阅链接，包含所有管理员的住宅线路和服务器直连节点。
       </Typography.Text>
       <div className="sn-box">
         <label htmlFor="sn-name">
@@ -235,7 +248,7 @@ export default function StudioNet({
               <strong>订阅链接</strong>
               <Popconfirm
                 title="确认重置订阅链接？"
-                description="旧链接将立即失效，所有软路由都需要换成新链接。"
+                description="旧链接将无法再拉取订阅，已下载的节点凭据仍可能有效。请给所有软路由更换链接。"
                 okText="确认重置"
                 cancelText="取消"
                 okButtonProps={{ danger: true }}
@@ -261,10 +274,10 @@ export default function StudioNet({
               <Button
                 type="primary"
                 disabled={busy}
-                icon={copied === 'ok' ? <CheckOutlined /> : <CopyOutlined />}
-                onClick={async () =>
-                  setCopied((await ClipboardManager.copyText(link)) ? 'ok' : 'error')
+                icon={
+                  copied === 'ok' ? <CheckOutlined aria-hidden /> : <CopyOutlined aria-hidden />
                 }
+                onClick={async () => setCopied((await copyLink(link)) ? 'ok' : 'error')}
               >
                 {copied === 'ok' ? '已复制' : '复制订阅链接'}
               </Button>
@@ -275,29 +288,46 @@ export default function StudioNet({
             <Typography.Text type="danger">请手动选择并复制链接</Typography.Text>
           )}
           <Typography.Text type="secondary">
-            将链接粘贴到软路由的「StudioNet 手机管理」。每次拉取都会更新节点名称和出口国家。
+            将链接粘贴到软路由的「StudioNet 手机管理」。通常约 30
+            分钟同步一次，修改节点后可在软路由点击「立即同步」。
           </Typography.Text>
-          <div>
-            <strong>
-              {view.ServerName} · {view.Nodes.length} 个节点
-            </strong>
-            <div className="sn-row" style={{ flexWrap: 'wrap' }}>
-              {view.Nodes.map((n) => (
-                <Tag key={n.node_id} color={n.health === 'ready' ? 'green' : 'default'}>
-                  {n.name}
-                  {n.type === 'server_direct' ? '' : ' · ' + countryName(n.country)}
-                  {n.health === 'ready' ? '' : ' · ' + health[n.health]}
-                </Tag>
-              ))}
-            </div>
-          </div>
         </>
       )}
+      {view.ServerName && (
+        <div>
+          <strong>
+            {view.ServerName} · {preview.length} 个节点 · {ready} 个可用
+          </strong>
+          <div className="sn-row" style={{ flexWrap: 'wrap' }}>
+            {preview.map((n) => (
+              <Tag key={n.node_id} color={n.health === 'ready' ? 'green' : 'default'}>
+                {n.name}
+                {n.type === 'server_direct' ? ' · 直连' : ' · ' + countryName(n.country)}
+                {n.health === 'ready'
+                  ? ''
+                  : ' · ' +
+                    (n.health === 'offline' && view.Running
+                      ? '正在应用'
+                      : health[n.health] || '不可用')}
+              </Tag>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="sn-bottom">
-        <Button type="text" icon={<SettingOutlined />} onClick={() => setAdvanced(true)}>
+        <Button
+          type="text"
+          icon={<SettingOutlined aria-hidden />}
+          onClick={() => setAdvanced(true)}
+        >
           高级设置
         </Button>
-        <Button type="text" loading={busy} icon={<ReloadOutlined />} onClick={() => run()}>
+        <Button
+          type="text"
+          loading={busy}
+          icon={<ReloadOutlined aria-hidden />}
+          onClick={() => run()}
+        >
           刷新
         </Button>
       </div>
@@ -388,6 +418,10 @@ export default function StudioNet({
             (line?.type === 'residential' && !countries.some((c) => c.value === country)),
         }}
         confirmLoading={busy}
+        cancelButtonProps={{ disabled: busy }}
+        mask={{ closable: !busy }}
+        keyboard={!busy}
+        closable={!busy}
         onCancel={() => setLine(undefined)}
         onOk={() =>
           run('line', {
@@ -399,9 +433,10 @@ export default function StudioNet({
       >
         <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
           {error && <Alert type="error" title={error} />}
-          <label style={{ display: 'grid', gap: 6 }}>
+          <label htmlFor="sn-node" style={{ display: 'grid', gap: 6 }}>
             节点名称
             <Input
+              id="sn-node"
               aria-label="节点名称"
               maxLength={64}
               placeholder="请输入节点名称"
@@ -410,9 +445,10 @@ export default function StudioNet({
             />
           </label>
           {line?.type === 'residential' && (
-            <label style={{ display: 'grid', gap: 6 }}>
+            <label htmlFor="sn-country" style={{ display: 'grid', gap: 6 }}>
               出口国家
               <Select
+                id="sn-country"
                 aria-label="出口国家"
                 placeholder="请选择出口国家"
                 options={countries}
@@ -423,14 +459,24 @@ export default function StudioNet({
             </label>
           )}
           <Typography.Text type="secondary">
-            保存后，软路由下次拉取订阅时会更新节点名称和出口国家。端口和连接凭据保持不变。
+            修改将在软路由下次同步时生效。端口和连接凭据保持不变。
           </Typography.Text>
-          {!line?.enabled && (
+          {line?.enabled ? (
+            <Typography.Text type="secondary">
+              如需删除，请先在节点列表停用，再打开「编辑」。
+            </Typography.Text>
+          ) : (
             <Popconfirm
-              title="删除已停用线路及其专属配置？"
+              title={'确认删除「' + line?.name + '」？'}
+              description="将移除节点及其专属配置，无法撤销。重建同名节点后，需在软路由重新绑定。"
+              okText="确认删除"
+              okButtonProps={{ danger: true }}
+              cancelText="取消"
               onConfirm={() => run('delete', { ID: line?.node_id })}
             >
-              <Button danger>删除线路</Button>
+              <Button danger disabled={busy}>
+                删除节点
+              </Button>
             </Popconfirm>
           )}
         </Space>

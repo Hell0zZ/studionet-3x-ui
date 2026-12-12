@@ -24,7 +24,8 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-var exitCountry = regexp.MustCompile("^(US|ID|GB|VN|TH|MY|PH|ES|MX|DE|FR|IT|BR|JP|SG|AT|BE|NL|PL|PT)$")
+var relayCountries = []string{"US", "ID", "GB", "VN", "TH", "MY", "PH", "ES", "MX", "DE", "FR", "IT", "BR", "JP", "SG", "AT", "BE", "NL", "PL", "PT"}
+var exitCountry = regexp.MustCompile("^(" + strings.Join(relayCountries, "|") + ")$")
 
 type RelayRequest struct {
 	Country  string `form:"country"`
@@ -78,9 +79,27 @@ func (r RelayRequest) valid() bool {
 		!strings.ContainsFunc(r.Username+r.Password, unicode.IsControl) && !strings.Contains(r.Username, ":")
 }
 
+func (r RelayRequest) outbound(tag string) json.RawMessage {
+	server := map[string]any{"address": r.Host, "port": r.Port, "users": []any{map[string]string{"user": r.Username, "pass": r.Password}}}
+	out, _ := json.Marshal(map[string]any{"tag": tag, "protocol": r.Protocol, "settings": map[string]any{"servers": []any{server}}})
+	return out
+}
+
 func (r RelayRequest) template(raw, tag string) (string, error) {
 	var cfg map[string]any
-	dec := json.NewDecoder(strings.NewReader(UnwrapXrayTemplateConfig(raw)))
+	raw = UnwrapXrayTemplateConfig(raw)
+	var template xray.Config
+	if json.Unmarshal([]byte(raw), &template) != nil {
+		return "", errRelaySave
+	}
+	routes, err := parseStudioRoutes(&template)
+	if err != nil {
+		return "", errRelaySave
+	}
+	if routes.reserved["in-"+tag] || routes.reserved[tag] || routes.reserved[studioDeny] {
+		return "", errRelayDuplicate
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.UseNumber()
 	if dec.Decode(&cfg) != nil {
 		return "", errRelaySave
@@ -90,14 +109,11 @@ func (r RelayRequest) template(raw, tag string) (string, error) {
 		return "", errRelaySave
 	}
 
-	direct := false
+	direct := routes.protocols["direct"] == "freedom"
 	for _, item := range out {
 		ob, _ := item.(map[string]any)
 
-		if ob["tag"] == "direct" && ob["protocol"] == "freedom" {
-			direct = true
-		}
-		if ob["tag"] == tag {
+		if ob["tag"] == tag || ob["tag"] == studioDeny {
 			return "", errRelayDuplicate
 		}
 	}
@@ -119,26 +135,35 @@ func (r RelayRequest) template(raw, tag string) (string, error) {
 		}
 		destination = "direct"
 	} else {
-		server := map[string]any{"address": r.Host, "port": r.Port, "users": []any{map[string]string{"user": r.Username, "pass": r.Password}}}
 		// Validate the new outbound independently of geodata used by existing rules.
-		outbound, err := json.Marshal(map[string]any{"tag": tag, "protocol": r.Protocol, "settings": map[string]any{"servers": []any{server}}})
-		if err != nil || xray.ValidateOutboundConfig(outbound) != nil {
+		outbound := r.outbound(tag)
+		if xray.ValidateOutboundConfig(outbound) != nil {
 			return "", errRelaySave
 		}
-		cfg["outbounds"] = append(out, json.RawMessage(outbound))
+		cfg["outbounds"] = append(out, outbound)
 	}
 	// Keep explicit inbound rules and leading block rules ahead of the relay.
 	// A general direct/proxy rule must not capture the new inbound.
 	pos := len(rules)
 	for i, item := range rules {
 		rule, _ := item.(map[string]any)
-		if slices.Contains(readInboundTags(rule["inboundTag"]), "in-"+tag) {
+		tags := readInboundTags(rule["inboundTag"])
+		dest, _ := rule["outboundTag"].(string)
+		if slices.Contains(tags, "in-"+tag) || dest == tag {
 			return "", errRelayDuplicate
 		}
-		if len(readInboundTags(rule["inboundTag"])) == 0 && rule["outboundTag"] != "blocked" {
-			if pos == len(rules) {
-				pos = i
+		if len(tags) != 0 || rule["enabled"] == false {
+			continue
+		}
+		protocol, exists := routes.protocols[dest]
+		// A dangling legacy "blocked" rule must never be bypassed. The
+		// transactional validation below rejects it until its handler exists.
+		if protocol == "blackhole" || (!exists && dest == "blocked") {
+			if pos != len(rules) {
+				return "", errRelaySave
 			}
+		} else if pos == len(rules) {
+			pos = i
 		}
 	}
 	routing["rules"] = slices.Insert(rules, pos, any(map[string]any{"type": "field", "inboundTag": []string{"in-" + tag}, "outboundTag": destination}))
@@ -166,6 +191,7 @@ func (r RelayRequest) Create(userID int, apply func() error) (*RelayResult, erro
 	}
 	result := &RelayResult{Running: apply != nil}
 	in := model.Inbound{UserId: userID, Remark: r.Label, Tag: "in-" + tag, Enable: true, Sniffing: `{"enabled":false}`}
+	defer func() { applyingRelayID.Store(0) }()
 	realityKey, e := ecdh.X25519().GenerateKey(rand.Reader)
 	if e != nil {
 		return nil, errRelaySave
@@ -185,6 +211,7 @@ func (r RelayRequest) Create(userID int, apply func() error) (*RelayResult, erro
 	in.StreamSettings = string(stream)
 	db := database.GetDB().Session(&gorm.Session{Logger: logger.Discard})
 	var old model.Setting
+	var createdClient model.ClientRecord
 	var next string
 	var missing bool
 	invalidate := func() { InvalidateSettingKey(key); InvalidateSubData(); InvalidateAllInboundMeta() }
@@ -237,6 +264,7 @@ func (r RelayRequest) Create(userID int, apply func() error) (*RelayResult, erro
 				return e
 			}
 
+			applyingRelayID.Store(int64(in.Id))
 			if e = new(InboundService).AddClientStat(tx, in.Id, &client); e != nil {
 				return e
 			}
@@ -245,6 +273,17 @@ func (r RelayRequest) Create(userID int, apply func() error) (*RelayResult, erro
 			}
 			if e = bindStudio(tx, in, client.Email, next, r.Country); e != nil {
 				return e
+			}
+			if e = validateStudioTemplate(tx, next); e != nil {
+				return e
+			}
+			if apply != nil {
+				if e = tx.Model(&model.Inbound{}).Where("id = ?", in.Id).Select("snapshot_revision").Scan(&in.SnapshotRevision).Error; e != nil || in.SnapshotRevision == "" {
+					return errRelaySave
+				}
+				if e = tx.Select("id", "snapshot_revision").First(&createdClient, "email = ? AND uuid = ?", client.Email, client.ID).Error; e != nil || createdClient.SnapshotRevision == "" {
+					return errRelaySave
+				}
 			}
 			return saveSettingOn(tx, key, next)
 		}
@@ -281,11 +320,13 @@ func (r RelayRequest) Create(userID int, apply func() error) (*RelayResult, erro
 			if e := tx.Where("inbound_id = ? AND email = ?", in.Id, client.Email).Delete(&xray.ClientTraffic{}).Error; e != nil {
 				return e
 			}
-			if e := tx.Where("inbound_id = ?", in.Id).Delete(&model.ClientInbound{}).Error; e != nil {
-				return e
+			unlink := tx.Where("inbound_id = ? AND client_id = ?", in.Id, createdClient.Id).Delete(&model.ClientInbound{})
+			if unlink.Error != nil || unlink.RowsAffected != 1 {
+				return errRelaySave
 			}
-			if e := tx.Where("email = ? AND uuid = ?", client.Email, client.ID).Delete(&model.ClientRecord{}).Error; e != nil {
-				return e
+			remove := tx.Where("snapshot_revision = ? AND NOT EXISTS (SELECT 1 FROM client_inbounds WHERE client_id = ? OR inbound_id = ?)", createdClient.SnapshotRevision, createdClient.Id, in.Id).Delete(&createdClient)
+			if remove.Error != nil || remove.RowsAffected != 1 {
+				return errRelaySave
 			}
 			var binding model.StudioBinding
 			if e := tx.First(&binding, "inbound = ? AND email = ?", in.Id, client.Email).Error; e != nil {
@@ -304,7 +345,9 @@ func (r RelayRequest) Create(userID int, apply func() error) (*RelayResult, erro
 			if e := tx.Delete(&binding).Error; e != nil {
 				return e
 			}
-			del := tx.Where("id = ? AND tag = ? AND settings = ?", in.Id, in.Tag, in.Settings).Delete(&model.Inbound{})
+			// The revision trigger covers all configuration edits, including
+			// renames, but ignores traffic counters written during reload.
+			del := tx.Where("id = ? AND tag = ? AND snapshot_revision = ?", in.Id, in.Tag, in.SnapshotRevision).Delete(&model.Inbound{})
 			if del.Error != nil || del.RowsAffected != 1 {
 				return errRelaySave
 			}

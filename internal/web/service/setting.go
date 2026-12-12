@@ -470,6 +470,20 @@ func (s *SettingService) getSetting(key string) (*model.Setting, error) {
 }
 
 func (s *SettingService) saveSetting(key string, value string) error {
+	if key == "xrayTemplateConfig" {
+		studioLock.Lock()
+		defer studioLock.Unlock()
+		if applyingRelayID.Load() != 0 {
+			return errRelayPending
+		}
+		defer InvalidateSettingKey(key)
+		return database.GetDB().Transaction(func(tx *gorm.DB) error {
+			if err := validateStudioTemplate(tx, value); err != nil {
+				return err
+			}
+			return saveSettingOn(tx, key, value)
+		})
+	}
 	return saveSettingOn(database.GetDB(), key, value)
 }
 

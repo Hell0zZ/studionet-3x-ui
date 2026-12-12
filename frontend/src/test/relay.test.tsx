@@ -1,7 +1,7 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { RelayContent as RelayPage } from '@/pages/relay/RelayPage';
-import { HttpUtil, Msg } from '@/utils';
+import { ClipboardManager, HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
 
 it('splits a pasted URL, sends structured fields, and clears the upstream secret', async () => {
@@ -77,6 +77,7 @@ it('keeps upstream credentials out of the server direct request', async () => {
   const yaml = decodeURIComponent(
     screen.getByText('下载 Clash YAML').closest('a')!.getAttribute('href')!,
   );
+  expect(yaml).toContain('"udp":false');
   expect(yaml).toContain('xtls-rprx-vision');
   expect(yaml).toContain('www.apple.com');
   expect(yaml).not.toContain('secret');
@@ -85,7 +86,6 @@ it('keeps upstream credentials out of the server direct request', async () => {
 });
 
 it('fetches credentials only on demand and copies the persisted VLESS node', async () => {
-  const { ClipboardManager } = await import('@/utils');
   const copy = vi.spyOn(ClipboardManager, 'copyText').mockResolvedValue(true);
   const statusPost = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', { Nodes: [] }));
   const get = vi
@@ -240,6 +240,8 @@ it('checks a node or all nodes only on request and keeps DNS mismatches enabled'
   renderWithProviders(<RelayPage />);
   fireEvent.click(screen.getByRole('button', { name: '节点管理' }));
   await screen.findByText('DNS 国家不符');
+  expect(screen.getByText(/实测 DNS 地区.*泰国/)).toBeTruthy();
+  expect(screen.getByText('仅提醒，未停用')).toBeTruthy();
   expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
   fireEvent.click(screen.getByRole('button', { name: /^检\s*测$/ }));
   await waitFor(() =>
@@ -253,4 +255,263 @@ it('checks a node or all nodes only on request and keeps DNS mismatches enabled'
   ]);
   post.mockRestore();
   get.mockRestore();
+});
+
+it('rejects ambiguous or multiline clipboard text and masks each new import', async () => {
+  const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true));
+  renderWithProviders(<RelayPage />);
+  const paste = (value: string) =>
+    fireEvent.paste(screen.getByPlaceholderText(/粘贴后/), {
+      clipboardData: { getData: () => value },
+    });
+  paste('host:80:demo:first');
+  fireEvent.click(document.querySelector('.ant-input-password-icon')!);
+  expect(screen.getByDisplayValue('first').getAttribute('type')).toBe('text');
+  paste('demo:second@host:81');
+  expect(screen.getByDisplayValue('second').getAttribute('type')).toBe('password');
+  paste('demo:1234:private:part@proxy:80');
+  expect(screen.getByText(/符合两种格式/)).toBeTruthy();
+  for (const name of ['代理用户名', '代理密码', 'IP 地址或域名', '1–65535']) {
+    expect((screen.getByPlaceholderText(name) as HTMLInputElement).value).toBe('');
+  }
+  expect(document.body.textContent).not.toContain('private');
+  paste('host:80:demo:first\r\nother:90:demo:second');
+  expect(screen.getByText(/一次只能导入一条/)).toBeTruthy();
+  expect(screen.queryByDisplayValue('second')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '创建中转' }));
+  await screen.findByText('请输入用户名');
+  expect(post).not.toHaveBeenCalled();
+  post.mockRestore();
+});
+
+const sampleRow = {
+  id: 11,
+  node_id: 'node-test',
+  label: '测试节点',
+  inbound: 'vless',
+  protocol: 'socks',
+  port: 32000,
+  enabled: true,
+  country: 'TH',
+};
+const sampleNode = {
+  uuid: 'sample',
+  publicKey: 'test',
+  shortId: 'ff',
+  sni: 'example.org',
+  port: 32000,
+};
+function status(health: string) {
+  return new Msg(true, '', {
+    Entry: 'edge.example.org',
+    Running: true,
+    Nodes: [{ node_id: sampleRow.node_id, health }],
+  });
+}
+
+it('uses the saved entry on creation and exposes a read-only link only when copying fails', async () => {
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(new Msg(true, '', { ...sampleNode, running: true }))
+    .mockResolvedValueOnce(status('ready'));
+  const copy = vi.spyOn(ClipboardManager, 'copyText').mockResolvedValue(false);
+  renderWithProviders(<RelayPage />);
+  fireEvent.click(screen.getByRole('radio', { name: '服务器直连' }));
+  await screen.findByDisplayValue('服务器直连');
+  fireEvent.click(screen.getByRole('button', { name: '创建中转' }));
+  await screen.findByDisplayValue('edge.example.org');
+  expect(screen.queryByLabelText('VLESS 链接')).toBeNull();
+  fireEvent.click(screen.getByText('复制 VLESS 链接'));
+  const link = (await screen.findByLabelText('VLESS 链接')) as HTMLInputElement;
+  expect(link.readOnly).toBe(true);
+  expect(link.value).toContain('@edge.example.org:32000');
+  expect(screen.queryByText(/已复制/)).toBeNull();
+  fireEvent.change(screen.getByLabelText('服务器公网 IP 或域名'), {
+    target: { value: 'manual.example.org' },
+  });
+  expect(screen.queryByLabelText('VLESS 链接')).toBeNull();
+  copy.mockResolvedValue(true);
+  fireEvent.click(screen.getByText('复制 VLESS 链接'));
+  await screen.findByText('VLESS 链接已复制');
+  expect(copy).toHaveBeenLastCalledWith(expect.stringContaining('@manual.example.org:32000'));
+  copy.mockRestore();
+  post.mockRestore();
+});
+
+it('keeps the manual share address on refresh and handles both clipboard failures', async () => {
+  const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(status('ready'));
+  const get = vi
+    .spyOn(HttpUtil, 'get')
+    .mockResolvedValueOnce(new Msg(true, '', [sampleRow]))
+    .mockResolvedValueOnce(new Msg(true, '', [sampleRow]))
+    .mockResolvedValueOnce(new Msg(true, '', sampleNode));
+  const copy = vi.spyOn(ClipboardManager, 'copyText').mockRejectedValue(new Error('denied'));
+  renderWithProviders(<RelayPage />);
+  fireEvent.click(screen.getByText('节点管理'));
+  await screen.findByDisplayValue('edge.example.org');
+  fireEvent.change(screen.getByLabelText('分享地址'), { target: { value: 'manual.example.org' } });
+  fireEvent.click(screen.getByRole('button', { name: /^刷\s*新$/ }));
+  await waitFor(() => expect(screen.getByText('复制链接').closest('button')!.disabled).toBe(false));
+  fireEvent.click(screen.getByText('复制链接'));
+  const link = (await screen.findByLabelText('VLESS 链接')) as HTMLInputElement;
+  expect(link.readOnly).toBe(true);
+  expect(link.value).toContain('@manual.example.org:32000');
+  fireEvent.click(screen.getByText('复制 VLESS 链接'));
+  await waitFor(() => expect(copy).toHaveBeenCalledTimes(2));
+  expect(screen.queryByText(/已复制/)).toBeNull();
+  expect(screen.getByText(/复制失败/)).toBeTruthy();
+  copy.mockRestore();
+  post.mockRestore();
+  get.mockRestore();
+});
+
+it('previews all server nodes and falls back to owner nodes for earlier servers', async () => {
+  const owner = { node_id: 'a', name: '甲线路', country: 'MY', health: 'ready' };
+  const other = { node_id: 'b', name: '乙线路', country: 'TH', health: 'disabled' };
+  const view = {
+    ServerName: '整机',
+    PreviewOrigin: 'https://panel.example.org',
+    Entry: 'edge.example.org',
+    Token: 'test-token',
+    Nodes: [owner],
+    Grants: [],
+  };
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(new Msg(true, '', { ...view, PreviewNodes: [owner, other] }))
+    .mockResolvedValueOnce(new Msg(true, '', view));
+  renderWithProviders(<RelayPage />);
+  fireEvent.click(screen.getByText('订阅管理'));
+  await screen.findByText('整机 · 2 个节点 · 1 个可用');
+  expect(screen.getByText(/乙线路.*已停用/)).toBeTruthy();
+  expect(screen.getByText(/立即同步/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /^刷\s*新$/ }));
+  await screen.findByText('整机 · 1 个节点 · 1 个可用');
+  expect(screen.queryByText(/乙线路/)).toBeNull();
+  post.mockRestore();
+});
+
+it.each([true, false])(
+  'waits for runtime confirmation when changing enabled=%s',
+  async (enabled) => {
+    const previous = enabled ? 'disabled' : 'ready';
+    const get = vi
+      .spyOn(HttpUtil, 'get')
+      .mockResolvedValueOnce(new Msg(true, '', [{ ...sampleRow, enabled: !enabled }]))
+      .mockResolvedValue(new Msg(true, '', [{ ...sampleRow, enabled }]));
+    const post = vi
+      .spyOn(HttpUtil, 'post')
+      .mockResolvedValueOnce(status(previous))
+      .mockResolvedValueOnce(new Msg(true))
+      .mockResolvedValueOnce(status(enabled ? 'offline' : previous))
+      .mockResolvedValue(status(enabled ? 'ready' : 'disabled'));
+    renderWithProviders(<RelayPage />);
+    fireEvent.click(screen.getByText('节点管理'));
+    const toggle = await screen.findByRole('switch');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => {
+        fireEvent.click(toggle);
+      });
+      expect(screen.getByText('正在应用')).toBeTruthy();
+      expect(toggle.hasAttribute('disabled')).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(screen.queryByText('正在应用')).toBeNull();
+      expect(screen.getByText(enabled ? '已启用 · 未检测' : '已停用')).toBeTruthy();
+      expect(toggle.getAttribute('aria-checked')).toBe(String(enabled));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8000);
+      });
+      expect(post).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+      post.mockRestore();
+      get.mockRestore();
+    }
+  },
+);
+
+it('reloads the saved switch state on apply failure without losing the error', async () => {
+  const get = vi
+    .spyOn(HttpUtil, 'get')
+    .mockResolvedValueOnce(new Msg(true, '', [sampleRow]))
+    .mockResolvedValueOnce(new Msg(true, '', [{ ...sampleRow, enabled: false }]));
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(status('ready'))
+    .mockResolvedValueOnce(new Msg(false, '设置已保存，但内核应用失败'))
+    .mockResolvedValueOnce(status('disabled'));
+  renderWithProviders(<RelayPage />);
+  fireEvent.click(screen.getByText('节点管理'));
+  fireEvent.click(await screen.findByRole('switch'));
+  await screen.findByText('设置已保存，但内核应用失败');
+  expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false');
+  expect(screen.getByText('已停用')).toBeTruthy();
+  post.mockRestore();
+  get.mockRestore();
+});
+
+it('stops automatic status reads after a bounded wait and allows a manual refresh', async () => {
+  const get = vi
+    .spyOn(HttpUtil, 'get')
+    .mockResolvedValueOnce(new Msg(true, '', [{ ...sampleRow, enabled: false }]))
+    .mockResolvedValue(new Msg(true, '', [sampleRow]));
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(status('disabled'))
+    .mockResolvedValueOnce(new Msg(true))
+    .mockResolvedValue(status('offline'));
+  renderWithProviders(<RelayPage />);
+  fireEvent.click(screen.getByText('节点管理'));
+  const toggle = await screen.findByRole('switch');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+    for (let i = 0; i < 20; i++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+    }
+    expect(screen.getByText(/等待状态更新超时/)).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(12000);
+    });
+    expect(post).toHaveBeenCalledTimes(23);
+    post.mockResolvedValue(status('ready'));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^刷\s*新$/ }));
+    });
+    expect(screen.queryByText(/等待状态更新超时/)).toBeNull();
+    expect(screen.getByText('已启用 · 未检测')).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+    post.mockRestore();
+    get.mockRestore();
+  }
+});
+
+it('keeps DNS overrides out of rename requests and explains the delete prerequisite', async () => {
+  const get = vi
+    .spyOn(HttpUtil, 'get')
+    .mockResolvedValue(new Msg(true, '', [{ ...sampleRow, protocol: 'direct', country: '' }]));
+  const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(status('ready'));
+  renderWithProviders(<RelayPage />);
+  fireEvent.click(screen.getByText('节点管理'));
+  fireEvent.click(await screen.findByRole('button', { name: /^编\s*辑$/ }));
+  expect(await screen.findByText(/请先在节点列表停用/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('节点名称'), { target: { value: '新名称' } });
+  fireEvent.click(screen.getByText('保存修改'));
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  expect(post.mock.calls[1][1]).toEqual({
+    Action: 'line',
+    ID: sampleRow.node_id,
+    Name: '新名称',
+    Country: '',
+  });
+  get.mockRestore();
+  post.mockRestore();
 });

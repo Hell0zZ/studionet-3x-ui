@@ -1,6 +1,6 @@
 import { countryName } from './countries';
 import StudioNet, { type NodeEditor, type NodeInfo, health } from './StudioNet';
-import { useEffect, useState, useRef } from 'react';
+import { useCallback, useEffect, useState, useRef } from 'react';
 import {
   Alert,
   Button,
@@ -22,7 +22,8 @@ import {
   SearchOutlined,
   QrcodeOutlined,
 } from '@ant-design/icons';
-import { ClipboardManager, HttpUtil } from '@/utils';
+import { HttpUtil } from '@/utils';
+import CopyLink, { copyLink } from './CopyLink';
 import { mixedLink, shareNode, type RelayNode } from './share';
 
 type Row = {
@@ -36,13 +37,17 @@ type Row = {
   enabled: boolean;
 };
 const endpoint = '/panel/api/xray/relay';
+const pollLimit = 20;
+const pollInterval = 4000;
 const names: Record<string, string> = { direct: '服务器直连', socks: 'SOCKS5', http: 'HTTP' };
 export default function RelayManager({
   server,
   setServer,
+  onEntry,
 }: {
   server: string;
   setServer: (v: string) => void;
+  onEntry: (entry: string) => void;
 }) {
   const editor = useRef<NodeEditor>(null);
   const [rows, setRows] = useState<Row[]>([]);
@@ -52,6 +57,7 @@ export default function RelayManager({
   const [copied, setCopied] = useState('');
   const [selected, setSelected] = useState<{
     label: string;
+    failed: boolean;
     link: string;
     yaml?: string;
     http?: string;
@@ -59,58 +65,118 @@ export default function RelayManager({
   const [checks, setChecks] = useState<Map<string, NodeInfo>>(new Map());
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState('');
+  const [running, setRunning] = useState<boolean>();
+  const [applying, setApplying] = useState(new Map<string, boolean>());
+  const [polls, setPolls] = useState(0);
   const sequence = useRef(0);
-  async function results(Action = '', ID?: string) {
-    const request = ++sequence.current;
+  const results = useCallback(
+    async (Action = '', ID?: string) => {
+      const request = ++sequence.current;
+      const res = await HttpUtil.post<{ Nodes: NodeInfo[]; Entry?: string; Running?: boolean }>(
+        '/panel/api/xray/studio',
+        ID ? { Action, ID } : { Action },
+        { silent: true },
+      );
+      if (request !== sequence.current) return;
+      setChecking(false);
+      if (!res.success || !Array.isArray(res.obj?.Nodes)) {
+        setCheckError(res.msg || '无法读取检测状态，请刷新重试');
+        return;
+      }
+      setCheckError('');
+      if (res.obj.Entry) onEntry(res.obj.Entry);
+      setRunning(res.obj.Running);
+      const nodes = new Map(res.obj.Nodes.map((n) => [n.node_id, n]));
+      setChecks(nodes);
+      // Only a matching runtime state confirms an enable/disable request.
+      setApplying(
+        (pending) =>
+          new Map(
+            [...pending].filter(([id, enable]) => {
+              const node = nodes.get(id);
+              return (
+                node && node.health !== 'failed' && node.health !== (enable ? 'ready' : 'disabled')
+              );
+            }),
+          ),
+      );
+    },
+    [onEntry],
+  );
+  function check(action: 'check' | 'all', id?: string) {
     setChecking(true);
-    const res = await HttpUtil.post<{ Nodes: NodeInfo[] }>(
-      '/panel/api/xray/studio',
-      ID ? { Action, ID } : { Action },
-      { silent: true },
-    );
-    if (request !== sequence.current) return;
-    setChecking(false);
-    if (!res.success || !Array.isArray(res.obj?.Nodes)) {
-      setCheckError(res.msg || '无法读取检测状态，请刷新重试');
-      return;
-    }
-    setCheckError('');
-    setChecks(new Map(res.obj.Nodes.map((n) => [n.node_id, n])));
+    setPolls(0);
+    void results(action, id);
   }
+  function waiting(n: NodeInfo) {
+    return (
+      applying.has(n.node_id) ||
+      n.health === 'applying' ||
+      (n.health === 'offline' && running !== false)
+    );
+  }
+  const pending = Array.from(checks.values()).some((n) => n.Checking || waiting(n));
+  const timedOut = pending && polls >= pollLimit && !checking;
   useEffect(() => {
-    if (checking || checkError || !Array.from(checks.values()).some((n) => n.Checking)) return;
-    const timer = window.setTimeout(() => void results(), 4000);
+    if (busy || checking || checkError || !pending || timedOut) return;
+    const timer = window.setTimeout(() => {
+      setChecking(true);
+      setPolls((count) => count + 1);
+      void results();
+    }, pollInterval);
     return () => window.clearTimeout(timer);
-  }, [checks, checking, checkError]);
+  }, [busy, checking, checkError, pending, timedOut, checks, results]);
   function canCheck(r: Row) {
     const n = checks.get(r.node_id);
-    return r.enabled && n?.health === 'ready' && !n.Checking;
+    return !checkError && r.enabled && n?.health === 'ready' && !n.Checking && !waiting(n);
   }
-  function load() {
-    void results();
-    return HttpUtil.get<Row[]>(endpoint, undefined, { silent: true }).then((res) => {
-      setError('');
+  const load = useCallback(
+    async (actionError = '') => {
+      const [res] = await Promise.all([
+        HttpUtil.get<Row[]>(endpoint, undefined, { silent: true }),
+        results(),
+      ]);
+      setPolls(0);
       setCopied('');
-      if (res.success && Array.isArray(res.obj)) setRows(res.obj);
-      else setError(res.msg || '节点列表读取失败');
+      if (res.success && Array.isArray(res.obj)) {
+        setRows(res.obj);
+        setError(actionError);
+      } else {
+        setError([actionError, res.msg || '节点列表读取失败'].filter(Boolean).join(' '));
+      }
       setBusy(false);
-    });
-  }
+    },
+    [results],
+  );
   useEffect(() => {
-    void load();
-  }, []);
+    // Skip transient mounts and ignore late status responses after leaving the list.
+    const requests = sequence;
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void load();
+    });
+    return () => {
+      active = false;
+      requests.current++;
+    };
+  }, [load]);
   async function toggle(row: Row) {
     setBusy(true);
+    setError('');
+    if (row.node_id) setApplying((pending) => new Map(pending).set(row.node_id, !row.enabled));
     const res = await HttpUtil.post(
       '/panel/api/inbounds/setEnable/' + row.id,
       { enable: !row.enabled },
       { silent: true },
     );
-    if (res.success) await load();
-    else {
-      setError(res.msg || '修改失败');
-      setBusy(false);
-    }
+    if (!res.success)
+      setApplying((pending) => {
+        const next = new Map(pending);
+        next.delete(row.node_id);
+        return next;
+      });
+    // A failed runtime apply can still leave the requested setting saved.
+    await load(res.success ? '' : res.msg || '修改失败，请核对节点状态。');
   }
   async function show(row: Row, copy: boolean) {
     setBusy(true);
@@ -134,11 +200,11 @@ export default function RelayManager({
       setError('请检查服务器公网地址或节点凭据');
       return;
     }
-    if (copy && (await ClipboardManager.copyText(info.link))) {
+    if (copy && (await copyLink(info.link))) {
       setCopied(row.label + ' · ' + (data.uuid ? 'VLESS' : 'SOCKS5') + ' 链接已复制');
       return;
     }
-    setSelected({ ...info, label: row.label });
+    setSelected({ ...info, label: row.label, failed: copy });
   }
   return (
     <Card
@@ -150,11 +216,11 @@ export default function RelayManager({
             type="primary"
             icon={<DashboardOutlined aria-hidden />}
             disabled={busy || checking || !rows.some(canCheck)}
-            onClick={() => results('all')}
+            onClick={() => check('all')}
           >
             批量检测
           </Button>
-          <StudioNet ref={editor} reload={load} />
+          <StudioNet ref={editor} reload={load} onEntry={onEntry} />
           <Button
             icon={<ReloadOutlined aria-hidden />}
             disabled={busy}
@@ -186,7 +252,20 @@ export default function RelayManager({
         />
       </div>
       {error && <Alert showIcon type="error" title={error} />}
-      {checkError && <Alert type="warning" title={checkError} />}
+      {checkError && (
+        <Alert
+          type="warning"
+          title={checkError}
+          description="当前状态未确认，请点击「刷新」重试。"
+        />
+      )}
+      {timedOut && !checkError && (
+        <Alert
+          showIcon
+          type="warning"
+          title="等待状态更新超时，请检查 Xray 运行状态后点击「刷新」。"
+        />
+      )}
       {copied && <Alert showIcon type="success" title={copied} />}
       <Table<Row>
         className="rl-table"
@@ -211,12 +290,15 @@ export default function RelayManager({
         columns={[
           { title: '节点', dataIndex: 'label', render: (v) => <strong>{v}</strong> },
           {
-            title: '出口国家',
+            title: '指定出口国家',
             render: (_, r) =>
               r.protocol === 'direct' ? (
                 '—'
               ) : r.country ? (
-                countryName(r.country)
+                <span>
+                  <span className="rl-mobile">指定出口国家　</span>
+                  {countryName(r.country)}
+                </span>
               ) : (
                 <Tag color="gold">待选择</Tag>
               ),
@@ -235,35 +317,51 @@ export default function RelayManager({
             title: '出口 IP / DNS',
             render: (_, r) => {
               const n = checks.get(r.node_id);
+              const region = n?.ResolverCountry || n?.resolver_country;
               return (
                 <div className="rl-result">
-                  <span>IP　{n?.exit_ip || '—'}</span>
+                  <span>出口 IP　{n?.exit_ip || '—'}</span>
                   <Typography.Text type="secondary">
-                    DNS　{n?.Resolver || '—'} {n?.ResolverCountry}
+                    实测 DNS 地区　
+                    {region ? countryName(region) : n?.checked_at ? '未知' : '未检测'}
                   </Typography.Text>
+                  {n?.Resolver && <Typography.Text type="secondary">{n.Resolver}</Typography.Text>}
                 </div>
               );
             },
           },
           {
-            title: '检测结果',
+            title: '运行与检测',
             render: (_, r) => {
               const n = checks.get(r.node_id);
+              if (checkError || (!n && r.node_id)) return <Tag>状态未确认</Tag>;
               if (!n) return '—';
+              if (waiting(n) || n.Checking) {
+                if (timedOut) return <Tag color="gold">等待超时</Tag>;
+                return <Tag color="processing">{waiting(n) ? '正在应用' : '检测中'}</Tag>;
+              }
+              if (n.health === 'failed')
+                return (
+                  <div className="rl-result">
+                    <Tag color="red">配置异常</Tag>
+                    <Typography.Text type="danger">
+                      {n.Failure || '请检查入站和路由配置'}
+                    </Typography.Text>
+                  </div>
+                );
               if (n.health !== 'ready') return <Tag>{health[n.health] || '不可用'}</Tag>;
-              if (n.Checking) return <Tag color="processing">检测中</Tag>;
-              if (!n.checked_at) return <Tag>未检测</Tag>;
-              const mismatch =
-                n.Failure && n.ResolverCountry && r.country && n.ResolverCountry !== r.country;
+              if (!n.checked_at) return <Tag>已启用 · 未检测</Tag>;
+              const region = n.ResolverCountry || n.resolver_country;
+              const mismatch = region && r.country && region !== r.country;
               return (
                 <div className="rl-result">
                   <span>
-                    <Tag color={n.Failure ? 'orange' : 'green'}>
+                    <Tag color={mismatch || n.Failure ? 'orange' : 'green'}>
                       {mismatch ? 'DNS 国家不符' : n.Failure ? '检测异常' : '正常'}
                     </Tag>
-                    {n.Millis} ms
+                    {n.Millis != null && n.Millis + ' ms'}
                   </span>
-                  {n.Failure && (
+                  {(mismatch || n.Failure) && (
                     <Typography.Text type="warning">
                       {mismatch ? '仅提醒，未停用' : n.Failure}
                     </Typography.Text>
@@ -282,7 +380,13 @@ export default function RelayManager({
                 aria-label={'启用 ' + r.label}
                 size="small"
                 checked={r.enabled}
-                disabled={busy || (!r.protocol && !r.enabled)}
+                loading={applying.has(r.node_id) && !timedOut && !checkError}
+                disabled={
+                  busy ||
+                  checking ||
+                  (applying.has(r.node_id) && !timedOut && !checkError) ||
+                  (!r.protocol && !r.enabled)
+                }
                 onChange={() => toggle(r)}
               />
             ),
@@ -294,13 +398,13 @@ export default function RelayManager({
               <Space wrap size={4}>
                 <Button
                   disabled={busy || checking || !canCheck(r)}
-                  onClick={() => results('check', r.node_id)}
+                  onClick={() => check('check', r.node_id)}
                 >
                   检测
                 </Button>
                 <Button
                   icon={<EditOutlined aria-hidden />}
-                  disabled={!r.node_id || busy || !r.protocol}
+                  disabled={!r.node_id || busy || applying.has(r.node_id) || !r.protocol}
                   onClick={() =>
                     editor.current?.edit({
                       node_id: r.node_id,
@@ -314,7 +418,7 @@ export default function RelayManager({
                   编辑
                 </Button>
                 <Button
-                  disabled={!r.protocol || busy}
+                  disabled={!r.protocol || busy || applying.has(r.node_id)}
                   type="link"
                   icon={<CopyOutlined aria-hidden />}
                   onClick={() => show(r, true)}
@@ -322,7 +426,7 @@ export default function RelayManager({
                   复制链接
                 </Button>
                 <Button
-                  disabled={!r.protocol || busy}
+                  disabled={!r.protocol || busy || applying.has(r.node_id)}
                   icon={<QrcodeOutlined aria-hidden />}
                   onClick={() => show(r, false)}
                 >
@@ -333,7 +437,10 @@ export default function RelayManager({
           },
         ]}
       />
-      <Typography.Text type="secondary">分享地址应为中转服务器公网 IP 或域名。</Typography.Text>
+      <Typography.Text type="secondary">
+        分享地址请填写中转服务器公网 IP 或域名。指定出口国家不保证 DNS
+        位于该地区，实测不符仅提醒。住宅代理故障时不会切换到直连。
+      </Typography.Text>
       <Modal
         title={selected?.label}
         open={!!selected}
@@ -344,12 +451,12 @@ export default function RelayManager({
         {selected && (
           <Space orientation="vertical" size="middle">
             <QRCode type="svg" size={220} color="#111" bgColor="#fff" value={selected.link} />
-            <Typography.Text copyable={{ text: selected.link }}>
-              复制 {selected.http ? 'SOCKS5' : 'VLESS'} 链接
-            </Typography.Text>
-            {selected.http && (
-              <Typography.Text copyable={{ text: selected.http }}>复制 HTTP 链接</Typography.Text>
-            )}
+            <CopyLink
+              link={selected.link}
+              protocol={selected.http ? 'SOCKS5' : 'VLESS'}
+              failed={selected.failed}
+            />
+            {selected.http && <CopyLink link={selected.http} protocol="HTTP" />}
             {selected.yaml && (
               <Button
                 download={selected.label + '.yaml'}

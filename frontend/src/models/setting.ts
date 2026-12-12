@@ -53,7 +53,7 @@ export class AllSetting {
   twoFactorToken = '';
   xrayTemplateConfig = '';
   happLinkEnable = false;
-  subEnable = true;
+  subEnable = false;
   subJsonEnable = false;
   subJsonAutoDetect = false;
   subJsonAlwaysArray = false;

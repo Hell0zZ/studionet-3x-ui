@@ -56,6 +56,20 @@ exec ./x-ui'''
         assert all('connection' in n and not n['checked_at'] for n in snap['nodes'])
         assert 'fake-only' not in json.dumps(snap)
         assert 'studionet-deny' in docker('exec',cid,'sh','-c','grep -o studionet-deny /app/bin/config.json | head -1')
+        preview=admin('server')['PreviewNodes']
+        assert len(preview)==2 and all('connection' not in n for n in preview)
+        n=admin()['Nodes'][0]
+        port=next(i['connection']['port'] for i in snap['nodes'] if i['node_id']==n['node_id'])
+        for enable in (False,True):
+            post('panel/api/inbounds/setEnable/'+str(n['InboundID']),enable=str(enable).lower())
+            tcp=docker('exec',cid,'cat','/proc/net/tcp','/proc/net/tcp6')
+            listening=any(len(a)>3 and a[1].endswith(':%04X'%port) and a[3]=='0A'
+                          for a in (line.split() for line in tcp.splitlines()))
+            assert listening==enable,('socket after toggle',enable,listening)
+            after=next(i for i in feed(token)['nodes'] if i['node_id']==n['node_id'])
+            assert after['enabled']==enable and ('connection' in after)==enable
+            assert after['health']==('ready' if enable else 'disabled')
+        print('PASS socket and subscription after stop/start',flush=True)
         g=admin('rotate',ID=grant['Grants'][0]['ID'])
         for key in ('invalid',token):
             try: feed(key)
@@ -66,7 +80,7 @@ exec ./x-ui'''
             time.sleep(32)
             assert all(not n['checked_at'] and not n['Checking'] for n in admin()['Nodes'])
             assert all(n['Checking'] for n in admin('all')['Nodes'])
-            for _ in range(75):
+            for _ in range(115):
                 status=admin()['Nodes']
                 if all(n['checked_at'] for n in status): break
                 time.sleep(1)

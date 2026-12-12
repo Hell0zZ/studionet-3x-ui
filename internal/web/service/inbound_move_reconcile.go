@@ -70,6 +70,9 @@ func (s *InboundService) ReserveInboundMove(ctx context.Context, plan inboundmov
 	var job model.InboundMoveJob
 	err := submitTrafficWrite(func() error {
 		var err error
+		if err = requireUnmanagedInbound(database.GetDB(), plan.InboundID); err != nil {
+			return err
+		}
 		job, err = inboundmove.Reserve(ctx, database.GetDB(), plan)
 		return err
 	})
