@@ -26,6 +26,54 @@ it.each([
   'http://de%3Amo:pass@proxy:1080',
 ])('rejects %s', (raw) => expect(parseProxy(raw)).toBeNull());
 
+it.each([
+  ['http', 'http'],
+  ['socks5', 'socks'],
+  ['socks5h', 'socks'],
+])('reads %s proxies from curl without using the request URL', (scheme, protocol) => {
+  const fields = { host: 'proxy.example', port: 8080, username: 'demo', protocol };
+  expect(
+    parseProxy(
+      'curl -v -x ' +
+        scheme +
+        '\\://demo:p%40ss%3Ax@proxy.example:8080 -L https\\://check.example/',
+    ),
+  ).toEqual({ ...fields, password: 'p@ss:x' });
+  expect(
+    parseProxy(
+      "curl --proxy '" +
+        scheme +
+        "://proxy.example:8080' --proxy-user 'demo:a b:%40@' https://check.example",
+    ),
+  ).toEqual({ ...fields, password: 'a b:%40@' });
+});
+
+it('handles continued curl lines, reversed options, quoted values and bracketed IPv6', () => {
+  expect(
+    parseProxy('curl --proxy-user="test:pass" \\\r\n --proxy="socks5h://[2001:db8::1]:1080"'),
+  ).toEqual({
+    host: '2001:db8::1',
+    port: 1080,
+    username: 'test',
+    password: 'pass',
+    protocol: 'socks',
+  });
+});
+
+it.each([
+  'curl https://demo:pass@target.example:443',
+  'curl -x http://proxy:8080 -u demo:pass',
+  'curl --proxy http://demo:pass@host:8080 --proxy-user other:pass',
+  'curl -x http://demo:pass@host:8080 --proxy http://demo:pass@other:80',
+  'curl -x http://demo:pass@host:8080\ncurl -x http://demo:pass@other:80',
+  'curl -x socks4://demo:pass@host:80',
+  'curl -x https://demo:pass@host:80',
+  'curl -x socks5h://host:65536 -U demo:pass',
+  'curl -x http://host:80 --proxy-user "demo:pass',
+  'curl --proxy socks5h://host:80 --proxy-user demo:',
+  'curl -x http://demo:pass@host:8080 && echo unexpected',
+])('rejects malformed or ambiguous curl input: %s', (raw) => expect(parseProxy(raw)).toBeNull());
+
 it.each(['socks', 'http', 'direct'])(
   'exports only TCP and public REALITY parameters for %s',
   async (protocol) => {

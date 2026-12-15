@@ -103,6 +103,7 @@
 }
 .rl-formats {
   display: grid;
+  max-width: min(460px, calc(100vw - 64px));
   gap: 5px 9px;
   flex-wrap: wrap;
   margin-top: 9px;

@@ -14,7 +14,7 @@ import {
   LockOutlined,
   UserOutlined,
 } from '@ant-design/icons';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTheme } from '@/hooks/useTheme';
 import AppSidebar from '@/layouts/AppSidebar';
 import { setMessageInstance } from '@/utils/messageBus';
@@ -89,6 +89,7 @@ export function RelayContent() {
   const server = manualServer ?? (entry || window.location.hostname);
   const share = result?.uuid ? shareNode(result, server) : null;
   const [parsed, setParsed] = useState(false);
+  const importedCountry = useRef(false);
   function reset() {
     form.resetFields();
     setParsed(false);
@@ -103,6 +104,13 @@ export function RelayContent() {
     setParsed(Boolean(proxy));
     form.setFieldsValue(proxy || { host: '', port: null, username: '', password: '' });
     if (proxy && /^http:\/\//i.test(raw.trim())) form.setFieldValue('protocol', 'http');
+    const code = proxy?.protocol
+      ? /(?:^|_)country-([a-z]{2})(?:_|$)/i.exec(proxy.password)?.[1].toUpperCase()
+      : undefined;
+    const country = countries.find((item) => item.value === code);
+    // Clear a previous import's country, but keep a manually selected country.
+    if (country || importedCountry.current) form.setFieldValue('country', country?.value);
+    importedCountry.current = Boolean(country);
     setResult(null);
   }
   async function create(data: Record<string, unknown>) {
@@ -215,7 +223,8 @@ export function RelayContent() {
             layout="vertical"
             requiredMark={false}
             onFinish={create}
-            onValuesChange={() => {
+            onValuesChange={(changed) => {
+              if ('country' in changed) importedCountry.current = false;
               setResult(null);
               setError('');
               setParsed(false);
@@ -269,6 +278,11 @@ export function RelayContent() {
                         <code>Host:Port:Username:Password</code>
                         <code>Username:Password@Host:Port</code>
                         <code>http://user:pass@host:port</code>
+                        <code>curl -x http://user:pass@host:port</code>
+                        <code>curl -x socks5://user:pass@host:port</code>
+                        <code>curl --proxy 'http://host:port' --proxy-user 'user:pass'</code>
+                        <code>curl --proxy 'socks5h://host:port' --proxy-user 'user:pass'</code>
+                        <span>socks5 和 socks5h 均按 SOCKS5 导入，沿用现有 DNS 设置。</span>
                       </div>
                     }
                   >
@@ -284,7 +298,7 @@ export function RelayContent() {
                     prefix={<CopyOutlined aria-hidden />}
                     autoComplete="new-password"
                     visibilityToggle={false}
-                    placeholder="粘贴后自动识别地址、端口和账号"
+                    placeholder="粘贴后自动识别代理信息或 curl 命令"
                     onPaste={(e) => {
                       e.preventDefault();
                       fill(e.clipboardData.getData('text/plain'));

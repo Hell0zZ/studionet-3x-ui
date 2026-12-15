@@ -49,6 +49,66 @@ it('splits a pasted URL, sends structured fields, and clears the upstream secret
   post.mockRestore();
 });
 
+it('fills HTTP and SOCKS5 curl imports, preserving session credentials and clearing stale countries', async () => {
+  const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true));
+  renderWithProviders(<RelayPage />);
+  const source = screen.getByLabelText('快速导入');
+  const paste = (value: string) =>
+    fireEvent.paste(source, { clipboardData: { getData: () => value } });
+  const password = 'demo_country-my_city-kualalumpur_session-test_lifetime-30m_streaming-1';
+  fireEvent.change(screen.getByPlaceholderText('例如 东京-01'), { target: { value: 'relay-01' } });
+  for (const [scheme, label] of [
+    ['http', 'HTTP'],
+    ['socks5', 'SOCKS5'],
+  ]) {
+    paste(
+      'curl -v -x ' +
+        scheme +
+        '\\://demo:' +
+        password +
+        '@geo.example:12321 -L https\\://check.example/',
+    );
+    expect(screen.getByRole('radio', { name: label, checked: true })).toBeTruthy();
+    expect(screen.getByDisplayValue('geo.example')).toBeTruthy();
+    expect(screen.getByDisplayValue('12321')).toBeTruthy();
+    expect(screen.getByDisplayValue('demo')).toBeTruthy();
+    expect(screen.getByDisplayValue(password).getAttribute('type')).toBe('password');
+    expect(screen.getByText('马来西亚 · MY')).toBeTruthy();
+  }
+  paste(
+    "curl --proxy 'http\\://static.example:1337' --proxy-user 'demo-2:pass2' https\\://check.example",
+  );
+  expect(screen.getByRole('radio', { name: 'HTTP', checked: true })).toBeTruthy();
+  expect(screen.queryByText('马来西亚 · MY')).toBeNull();
+  fireEvent.mouseDown(screen.getByRole('combobox'));
+  fireEvent.click(await screen.findByText('泰国 · TH'));
+  paste(
+    "curl --proxy 'socks5h://static.example:1337' --proxy-user 'demo-3:pass3' https\\://check.example",
+  );
+  expect(screen.getByRole('radio', { name: 'SOCKS5', checked: true })).toBeTruthy();
+  expect(screen.getByDisplayValue('pass3').getAttribute('type')).toBe('password');
+  expect((source as HTMLInputElement).value).toBe('');
+  expect(post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '创建中转' }));
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/panel/api/xray/relay',
+      {
+        label: 'relay-01',
+        inbound: 'vless',
+        country: 'TH',
+        protocol: 'socks',
+        host: 'static.example',
+        port: 1337,
+        username: 'demo-3',
+        password: 'pass3',
+      },
+      { silent: true },
+    ),
+  );
+  post.mockRestore();
+});
+
 it('keeps upstream credentials out of the server direct request', async () => {
   const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(
     new Msg(true, '', {
