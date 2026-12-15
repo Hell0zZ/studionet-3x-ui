@@ -25,7 +25,7 @@ it('splits a pasted URL, sends structured fields, and clears the upstream secret
   fireEvent.click(screen.getByRole('button', { name: '创建中转' }));
   await screen.findByText('请选择出口国家', { selector: '.ant-form-item-explain-error' });
   expect(post).not.toHaveBeenCalled();
-  fireEvent.mouseDown(screen.getByRole('combobox'));
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: '出口国家' }));
   fireEvent.click(await screen.findByText('泰国 · TH'));
   fireEvent.click(screen.getByRole('button', { name: '创建中转' }));
   await waitFor(() =>
@@ -80,7 +80,7 @@ it('fills HTTP and SOCKS5 curl imports, preserving session credentials and clear
   );
   expect(screen.getByRole('radio', { name: 'HTTP', checked: true })).toBeTruthy();
   expect(screen.queryByText('马来西亚 · MY')).toBeNull();
-  fireEvent.mouseDown(screen.getByRole('combobox'));
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: '出口国家' }));
   fireEvent.click(await screen.findByText('泰国 · TH'));
   paste(
     "curl --proxy 'socks5h://static.example:1337' --proxy-user 'demo-3:pass3' https\\://check.example",
@@ -624,4 +624,47 @@ it('tests an IPRoyal session before replacing it, keeps settings and shows zero 
   expect(request.password).not.toBe(password);
   expect(screen.getByDisplayValue(request.password).getAttribute('type')).toBe('password');
   post.mockRestore();
+});
+
+it('only offers switching for saved IPRoyal nodes and links the measured address', async () => {
+  const row = {
+    node_id: 'node-a',
+    id: 5,
+    label: 'Dynamic',
+    inbound: 'vless',
+    protocol: 'socks',
+    port: 32000,
+    enabled: true,
+    royal_session: 'A1234567',
+  };
+  const get = vi
+    .spyOn(HttpUtil, 'get')
+    .mockResolvedValue(
+      new Msg(true, '', [
+        row,
+        { ...row, id: 7, label: 'Generic', node_id: 'other', royal_session: undefined },
+      ]),
+    );
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockImplementation(
+      async (path) =>
+        new Msg(true, '', path.endsWith('/session') ? { ip: '192.0.2.5' } : { Nodes: [] }),
+    );
+  renderWithProviders(<RelayPage />);
+  fireEvent.click(screen.getByText('节点管理'));
+  fireEvent.click(await screen.findByText('换会话'));
+  const field = screen.getByLabelText(/新会话号/);
+  fireEvent.change(field, { target: { value: 'New12345' } });
+  fireEvent.click(screen.getByText('检测并保存新会话'));
+  expect((await screen.findByText(/实测出口 192/)).closest('a')?.href).toBe(
+    'https://www.ip2location.com/192.0.2.5',
+  );
+  expect(post).toHaveBeenCalledWith(
+    '/panel/api/xray/relay/iproyal/session',
+    { node: 'node-a', current: 'A1234567', next: 'New12345' },
+    { silent: true },
+  );
+  post.mockRestore();
+  get.mockRestore();
 });

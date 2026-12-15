@@ -1,3 +1,4 @@
+import { randomSession } from './Royal';
 import { countryName } from './countries';
 import StudioNet, { type NodeEditor, type NodeInfo, health } from './StudioNet';
 import { useCallback, useEffect, useState, useRef } from 'react';
@@ -27,6 +28,7 @@ import CopyLink, { copyLink } from './CopyLink';
 import { mixedLink, shareNode, type RelayNode } from './share';
 
 type Row = {
+  royal_session?: string;
   node_id: string;
   country: string;
   id: number;
@@ -49,6 +51,44 @@ export default function RelayManager({
   setServer: (v: string) => void;
   onEntry: (entry: string) => void;
 }) {
+  const [royal, setRoyal] = useState<Row>();
+  const [nextSession, setNextSession] = useState('');
+  const [probe, setProbe] = useState<{
+    ip: string;
+    country_name?: string;
+    city_name?: string;
+    as?: string;
+  }>();
+  const [pendingRoyal, setPendingRoyal] = useState(false);
+  const [royalError, setRoyalError] = useState('');
+  async function runRoyal(row: Row, next = '') {
+    if (pendingRoyal) return;
+    setRoyal(row);
+    setPendingRoyal(true);
+    setProbe(undefined);
+    setRoyalError('');
+    try {
+      const res = await HttpUtil.post<NonNullable<typeof probe>>(
+        endpoint + '/iproyal/session',
+        { node: row.node_id, current: row.royal_session, next },
+        { silent: true },
+      );
+      if (!res.success || !res.obj?.ip) {
+        setRoyalError(res.msg || '检测失败，请刷新后检查节点。');
+        return;
+      }
+      setProbe(res.obj);
+      if (next) {
+        setRoyal({ ...row, royal_session: next });
+        setNextSession('');
+      }
+    } catch {
+      setRoyalError('请求中断，请刷新后确认当前会话。');
+    } finally {
+      setPendingRoyal(false);
+      if (next) await load();
+    }
+  }
   const editor = useRef<NodeEditor>(null);
   const [rows, setRows] = useState<Row[]>([]);
   const [query, setQuery] = useState('');
@@ -297,7 +337,20 @@ export default function RelayManager({
             .includes(query.trim().toLowerCase()),
         )}
         columns={[
-          { title: '节点', dataIndex: 'label', render: (v) => <strong>{v}</strong> },
+          {
+            title: '节点',
+            dataIndex: 'label',
+            render: (v, r) => (
+              <div>
+                <strong>{v}</strong>
+                {r.royal_session && (
+                  <div>
+                    <Tag color="geekblue">IPRoyal · {r.royal_session}</Tag>
+                  </div>
+                )}
+              </div>
+            ),
+          },
           {
             title: '指定出口国家',
             render: (_, r) =>
@@ -329,7 +382,20 @@ export default function RelayManager({
               const region = n?.ResolverCountry || n?.resolver_country;
               return (
                 <div className="rl-result">
-                  <span>出口 IP　{n?.exit_ip || '—'}</span>
+                  <span>
+                    出口 IP　
+                    {n?.exit_ip ? (
+                      <a
+                        target="_blank"
+                        rel="noreferrer"
+                        href={'https://www.ip2location.com/' + encodeURIComponent(n.exit_ip)}
+                      >
+                        {n.exit_ip} ↗
+                      </a>
+                    ) : (
+                      '—'
+                    )}
+                  </span>
                   <Typography.Text type="secondary">
                     实测 DNS 地区　
                     {region ? countryName(region) : n?.checked_at ? '未知' : '未检测'}
@@ -419,6 +485,32 @@ export default function RelayManager({
             width: 355,
             render: (_, r) => (
               <Space wrap size={4}>
+                {r.royal_session && (
+                  <>
+                    <Button
+                      disabled={busy || checking || pendingRoyal}
+                      onClick={() => {
+                        setNextSession('');
+                        void runRoyal(r);
+                      }}
+                    >
+                      测 IP
+                    </Button>
+                    <Button
+                      type="primary"
+                      ghost
+                      disabled={busy || checking || pendingRoyal}
+                      onClick={() => {
+                        setRoyal(r);
+                        setProbe(undefined);
+                        setRoyalError('');
+                        setNextSession(randomSession());
+                      }}
+                    >
+                      换会话
+                    </Button>
+                  </>
+                )}
                 <Button
                   disabled={busy || checking || !canCheck(r)}
                   onClick={() => check('check', r.node_id)}
@@ -464,6 +556,84 @@ export default function RelayManager({
         分享地址请填写中转服务器公网 IP 或域名。首次启用或配置变化后检测一次。检测到中国大陆 DNS
         会立即暂停该节点，其他地区不符仅提醒。住宅代理故障时不会切换到直连。
       </Typography.Text>
+      <Modal
+        open={!!royal}
+        title={'IPRoyal 动态住宅 · ' + (royal?.label ?? '')}
+        footer={null}
+        closable={!pendingRoyal}
+        onCancel={() => {
+          if (!pendingRoyal) setRoyal(undefined);
+        }}
+      >
+        <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+          <Space wrap>
+            当前会话 <Typography.Text code>{royal?.royal_session}</Typography.Text>
+            <Button
+              loading={pendingRoyal && !nextSession}
+              disabled={pendingRoyal}
+              onClick={() => {
+                setNextSession('');
+                if (royal) void runRoyal(royal);
+              }}
+            >
+              检测当前 IP
+            </Button>
+          </Space>
+          {probe && (
+            <Alert
+              type="success"
+              showIcon
+              title={
+                <a
+                  target="_blank"
+                  rel="noreferrer"
+                  href={'https://www.ip2location.com/' + encodeURIComponent(probe.ip)}
+                >
+                  实测出口 {probe.ip} · IP2Location ↗
+                </a>
+              }
+              description={[probe.country_name, probe.city_name, probe.as]
+                .filter(Boolean)
+                .join(' · ')}
+            />
+          )}
+          {royalError && <Alert type="error" title={royalError} />}
+          <div>
+            <label htmlFor="royal-next">新会话号（8 位英文字母或数字）</label>
+            <Space.Compact style={{ width: '100%', marginTop: 8 }}>
+              <Input
+                id="royal-next"
+                autoComplete="off"
+                placeholder="手动输入或随机生成"
+                value={nextSession}
+                disabled={pendingRoyal}
+                onChange={(e) => setNextSession(e.target.value.trim())}
+              />
+              <Button disabled={pendingRoyal} onClick={() => setNextSession(randomSession())}>
+                随机生成
+              </Button>
+            </Space.Compact>
+          </div>
+          <Typography.Text type="secondary">
+            先检测新出口，成功后保存。仅更换会话号，IP 可能重复。应用时 Xray
+            会重启，其他节点也会短暂断开。
+          </Typography.Text>
+          <Button
+            type="primary"
+            loading={pendingRoyal && !!nextSession}
+            disabled={
+              pendingRoyal ||
+              !/^[a-zA-Z0-9]{8}$/.test(nextSession) ||
+              nextSession === royal?.royal_session
+            }
+            onClick={() => {
+              if (royal) void runRoyal(royal, nextSession);
+            }}
+          >
+            检测并保存新会话
+          </Button>
+        </Space>
+      </Modal>
       <Modal
         title={selected?.label}
         open={!!selected}

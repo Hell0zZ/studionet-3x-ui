@@ -56,6 +56,7 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g.POST("/studio", studioAdmin)
 	g.POST("/relay", a.createRelay)
 	g.POST("/relay/iproyal", a.iproyal)
+	g.POST("/relay/iproyal/session", a.savedRoyal)
 	g.GET("/relay", a.readRelays)
 	g.GET("/relay/:id", a.readRelays)
 	g.POST("/resetOutboundsTraffic", a.resetOutboundsTraffic)
@@ -681,6 +682,11 @@ func (a *XraySettingController) createRelay(c *gin.Context) {
 		jsonObj(c, nil, errors.New("无法备份，请检查 SQLite 和目录权限"))
 		return
 	}
+	result, err := req.Create(user.Id, a.relayApply())
+	jsonObj(c, result, err)
+}
+
+func (a *XraySettingController) relayApply() func() error {
 	var apply func() error
 	if a.XrayService.IsXrayRunning() {
 		apply = func() error {
@@ -694,8 +700,7 @@ func (a *XraySettingController) createRelay(c *gin.Context) {
 			return a.XrayService.RestartXray(false)
 		}
 	}
-	result, err := req.Create(user.Id, apply)
-	jsonObj(c, result, err)
+	return apply
 }
 
 func (a *XraySettingController) readRelays(c *gin.Context) {

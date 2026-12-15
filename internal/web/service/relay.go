@@ -28,6 +28,7 @@ var relayCountries = []string{"US", "ID", "GB", "VN", "TH", "MY", "PH", "ES", "M
 var exitCountry = regexp.MustCompile("^(" + strings.Join(relayCountries, "|") + ")$")
 
 type RelayRequest struct {
+	Provider string `form:"provider"`
 	Country  string `form:"country"`
 	Inbound  string `form:"inbound"`
 	Label    string `form:"label"`
@@ -67,6 +68,9 @@ var errRelayDirect = errors.New("请先恢复名为 direct 的 freedom 直连出
 var errRelaySave = errors.New("中转创建失败，请检查配置和可用端口")
 
 func (r RelayRequest) valid() bool {
+	if r.Provider != "" && r.Provider != "generic" && (r.Provider != "iproyal" || r.RoyalSession() == "") {
+		return false
+	}
 	if !relayLabel.MatchString(r.Label) || (r.Inbound != "" && r.Inbound != "vless") {
 		return false
 	}
@@ -271,7 +275,7 @@ func (r RelayRequest) Create(userID int, apply func() error) (*RelayResult, erro
 			if e = new(ClientService).SyncInbound(tx, in.Id, []model.Client{client}); e != nil {
 				return e
 			}
-			if e = bindStudio(tx, in, client.Email, next, r.Country); e != nil {
+			if e = bindStudio(tx, in, client.Email, next, r.Country, r.Provider); e != nil {
 				return e
 			}
 			if e = validateStudioTemplate(tx, next); e != nil {

@@ -9,7 +9,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
@@ -18,10 +17,8 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/session"
 )
 
-var royalSession = regexp.MustCompile("_session-[a-zA-Z0-9]{8}(_|$)")
-
 func royalProxy(r service.RelayRequest) *url.URL {
-	if !strings.EqualFold(r.Host, "geo.iproyal.com") || r.Port != 12321 || len(r.Username) == 0 || len(r.Username) > 255 || len(r.Password) > 255 || !royalSession.MatchString(r.Password) || strings.Count(r.Password, "_session-") != 1 || strings.ContainsAny(r.Username, ":\r\n") || strings.ContainsAny(r.Password, "\r\n") {
+	if r.RoyalSession() == "" || len(r.Username) == 0 || len(r.Username) > 255 || len(r.Password) > 255 || strings.ContainsAny(r.Username, ":\r\n") || strings.ContainsAny(r.Password, "\r\n") {
 		return nil
 	}
 	scheme := map[string]string{"socks": "socks5h", "http": "http"}[r.Protocol]
@@ -63,13 +60,46 @@ func (a *XraySettingController) iproyal(c *gin.Context) {
 		jsonObj(c, nil, errors.New("请检查 IPRoyal 地址、端口和会话"))
 		return
 	}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+	info, err := royalLookup(c.Request.Context(), r)
+	jsonObj(c, info, err)
+}
+
+func (a *XraySettingController) savedRoyal(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2048)
+	user := session.GetLoginUser(c)
+	var action service.RoyalAction
+	if user == nil || c.ShouldBind(&action) != nil {
+		jsonObj(c, nil, errors.New("无效请求"))
+		return
+	}
+	var info map[string]any
+	err := action.Run(user.Id, func(r service.RelayRequest) error {
+		var e error
+		info, e = royalLookup(c.Request.Context(), r)
+		if e == nil && action.Next != "" && service.StudioBackup() != nil {
+			return errors.New("无法备份，未更换会话")
+		}
+		return e
+	}, a.relayApply())
+	if err != nil {
+		jsonObj(c, nil, err)
+		return
+	}
+	jsonObj(c, info, nil)
+}
+
+func royalLookup(parent context.Context, r service.RelayRequest) (map[string]any, error) {
+	proxy := royalProxy(r)
+	if proxy == nil {
+		return nil, errors.New("无效的 IPRoyal 配置")
+	}
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
-	raw := royalGet(ctx, "https://ipv4.icanhazip.com/", royalProxy(r), 64)
+	raw := royalGet(ctx, "https://ipv4.icanhazip.com/", proxy, 64)
 	ip, err := netip.ParseAddr(strings.TrimSpace(string(raw)))
 	if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || ip.IsPrivate() {
-		jsonObj(c, nil, errors.New("未获取到出口 IP，请检查代理账号和连接"))
-		return
+		return nil, errors.New("未获取到出口 IP，请检查代理账号和连接")
 	}
 	// Only the observed address goes to IP2Location, never the proxy credentials.
 	q := url.Values{"ip": {ip.String()}}
@@ -84,5 +114,5 @@ func (a *XraySettingController) iproyal(c *gin.Context) {
 		info = map[string]any{"ip": ip.String()}
 	}
 	delete(info, "message")
-	jsonObj(c, info, nil)
+	return info, nil
 }

@@ -167,6 +167,12 @@ func (r *studioRoutes) validOutbound(b model.StudioBinding) bool {
 	if (protocol != "http" && protocol != "socks") || r.outboundHash(target) != b.OutboundHash {
 		return false
 	}
+	req := r.relayRequest(target)
+	return req.Username != "" && req.Password != "" && resourceHash(req.outbound(target)) == b.OutboundHash
+}
+
+func (r *studioRoutes) relayRequest(target string) RelayRequest {
+	protocol := r.protocols[target]
 	var ob struct {
 		Settings struct {
 			Servers []struct {
@@ -177,15 +183,15 @@ func (r *studioRoutes) validOutbound(b model.StudioBinding) bool {
 		}
 	}
 	if json.Unmarshal(r.outbounds[target], &ob) != nil || len(ob.Settings.Servers) != 1 {
-		return false
+		return RelayRequest{}
 	}
 	server := ob.Settings.Servers[0]
 	if len(server.Users) != 1 || server.Address == "" || server.Port < 1 || server.Port > 65535 {
-		return false
+		return RelayRequest{}
 	}
 	user := server.Users[0]
 	req := RelayRequest{Protocol: protocol, Host: server.Address, Port: server.Port, Username: user.User, Password: user.Pass}
-	return user.User != "" && user.Pass != "" && resourceHash(req.outbound(target)) == b.OutboundHash
+	return req
 }
 
 // Walk active rules in Xray order. Before the dedicated catch-all only
@@ -239,7 +245,7 @@ func validateStudioTemplate(tx *gorm.DB, raw string) error {
 	return nil
 }
 
-func bindStudio(tx *gorm.DB, in model.Inbound, email, raw, country string) error {
+func bindStudio(tx *gorm.DB, in model.Inbound, email, raw, country, provider string) error {
 	b := model.StudioBinding{Inbound: in.Id, Tag: in.Tag, Email: email, Node: uuid.NewString()}
 	var cfg struct{ Outbounds []json.RawMessage }
 	if json.Unmarshal([]byte(raw), &cfg) != nil {
@@ -264,7 +270,7 @@ func bindStudio(tx *gorm.DB, in model.Inbound, email, raw, country string) error
 	if err != nil {
 		return err
 	}
-	p.Lines[b.Node] = &StudioLine{ID: b.Node, Country: country}
+	p.Lines[b.Node] = &StudioLine{ID: b.Node, Country: country, RelayProvider: provider}
 	return saveProfile(tx, in.UserId, p)
 }
 

@@ -16,6 +16,7 @@ import (
 )
 
 type RelaySummary struct {
+	Session  string         `json:"royal_session,omitempty"`
 	NodeID   string         `json:"node_id"`
 	Country  string         `json:"country"`
 	ID       int            `json:"id"`
@@ -108,6 +109,9 @@ func ReadRelays(userID, id int) (any, error) {
 				row.NodeID = b.Node
 				if l := profileData.Lines[b.Node]; l != nil {
 					row.Country = l.Country
+					if protocol == "http" || protocol == "socks" {
+						row.Session = routes.relayRequest(target).providerSession(l)
+					}
 				}
 			}
 			list = append(list, row)

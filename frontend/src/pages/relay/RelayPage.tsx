@@ -85,6 +85,7 @@ export function RelayContent() {
   const host = Form.useWatch('host', form);
   const port = Form.useWatch('port', form);
   const protocol = Form.useWatch('protocol', form);
+  const [provider, setProvider] = useState('auto');
   const direct = protocol === 'direct';
   const [entry, setEntry] = useState('');
   const [manualServer, setServer] = useState<string>();
@@ -94,6 +95,7 @@ export function RelayContent() {
   const importedCountry = useRef(false);
   function reset() {
     form.resetFields();
+    setProvider('auto');
     setParsed(false);
     setResult(null);
     setError('');
@@ -106,9 +108,10 @@ export function RelayContent() {
     setParsed(Boolean(proxy));
     form.setFieldsValue(proxy || { host: '', port: null, username: '', password: '' });
     if (proxy && /^http:\/\//i.test(raw.trim())) form.setFieldValue('protocol', 'http');
-    const code = proxy?.protocol
-      ? /(?:^|_)country-([a-z]{2})(?:_|$)/i.exec(proxy.password)?.[1].toUpperCase()
-      : undefined;
+    const code =
+      provider !== 'generic' && proxy?.protocol
+        ? /(?:^|_)country-([a-z]{2})(?:_|$)/i.exec(proxy.password)?.[1].toUpperCase()
+        : undefined;
     const country = countries.find((item) => item.value === code);
     // Clear a previous import's country, but keep a manually selected country.
     if (country || importedCountry.current) form.setFieldValue('country', country?.value);
@@ -117,18 +120,29 @@ export function RelayContent() {
   }
   async function create(data: Record<string, unknown>) {
     if (busy || testing) return;
+    if (
+      !direct &&
+      provider === 'iproyal' &&
+      (String(data.host).toLowerCase() !== 'geo.iproyal.com' ||
+        Number(data.port) !== 12321 ||
+        !/_session-[a-zA-Z0-9]{8}(?:_|$)/.test(String(data.password)))
+    ) {
+      setError('请选择正确的服务商。IPRoyal 动态住宅需要 geo.iproyal.com:12321 和 8 位会话号。');
+      return;
+    }
     setBusy(true);
     setResult(null);
     setError('');
     try {
       const request = direct
         ? { protocol: 'direct', inbound: 'vless', label: '服务器直连' }
-        : { ...data, inbound: 'vless' };
+        : { ...data, ...(provider === 'auto' ? {} : { provider }), inbound: 'vless' };
       const msg = await HttpUtil.post<Result>('/panel/api/xray/relay', request, { silent: true });
       if (!msg.success || !msg.obj) setError(msg.msg || '创建失败');
       else {
         setParsed(false);
         form.resetFields();
+        setProvider('auto');
         if (msg.obj.uuid && manualServer === undefined) {
           const saved = await HttpUtil.post<{ Entry: string }>(
             '/panel/api/xray/studio',
@@ -270,7 +284,20 @@ export function RelayContent() {
             {!direct && (
               <>
                 <div className="rl-import">
-                  <label htmlFor="relay-source">快速导入</label>
+                  <Space wrap>
+                    <label htmlFor="relay-source">快速导入</label>
+                    <Select
+                      aria-label="代理服务商"
+                      value={provider}
+                      onChange={setProvider}
+                      style={{ width: 190 }}
+                      options={[
+                        { value: 'auto', label: '服务商 · 自动识别' },
+                        { value: 'iproyal', label: 'IPRoyal 动态住宅' },
+                        { value: 'generic', label: '其他服务商（通用）' },
+                      ]}
+                    />
+                  </Space>
                   <Popover
                     trigger="click"
                     placement="bottomRight"
@@ -371,7 +398,7 @@ export function RelayContent() {
                     />
                   </Form.Item>
                 </div>
-                <Royal lock={setTesting} />
+                {provider !== 'generic' && <Royal lock={setTesting} />}
               </>
             )}
             {direct && (

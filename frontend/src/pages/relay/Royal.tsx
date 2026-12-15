@@ -26,7 +26,7 @@ const fields: Record<string, string> = {
   threat: '威胁',
   fraud_score: '风险分',
 };
-function randomSession() {
+export function randomSession() {
   const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
   let id = '';
   while (id.length < 8) {

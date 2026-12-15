@@ -35,11 +35,12 @@ type Observation struct {
 	Millis                                                                 int
 }
 type StudioLine struct {
-	ID, Country string
-	PausedAt    string
-	LastExit    string
-	Override    *Policy
-	Generation  uint64
+	RelayProvider string `json:",omitempty"`
+	ID, Country   string
+	PausedAt      string
+	LastExit      string
+	Override      *Policy
+	Generation    uint64
 	Observation
 }
 

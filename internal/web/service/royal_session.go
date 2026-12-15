@@ -1,0 +1,165 @@
+package service
+
+import (
+	"encoding/json"
+	"errors"
+	"regexp"
+	"strings"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+var royalID = regexp.MustCompile("^[A-Za-z0-9]{8}$")
+var errRoyal = errors.New("IPRoyal 节点或会话已变化，请刷新后重试")
+
+func (r RelayRequest) RoyalSession() string {
+	if !strings.EqualFold(r.Host, "geo.iproyal.com") || r.Port != 12321 || (r.Protocol != "socks" && r.Protocol != "http") || strings.Count(r.Password, "_session-") != 1 {
+		return ""
+	}
+	_, suffix, _ := strings.Cut(r.Password, "_session-")
+	id, _, _ := strings.Cut(suffix, "_")
+	if !royalID.MatchString(id) {
+		return ""
+	}
+	return id
+}
+func (r RelayRequest) providerSession(l *StudioLine) string {
+	// Legacy nodes predate the selector. Only infer a provider for the exact gateway.
+	if l == nil || (l.RelayProvider != "" && l.RelayProvider != "iproyal") {
+		return ""
+	}
+	return r.RoyalSession()
+}
+
+type RoyalAction struct {
+	Node    string `form:"node"`
+	Current string `form:"current"`
+	Next    string `form:"next"`
+}
+
+func (a RoyalAction) read(tx *gorm.DB, owner int) (model.StudioBinding, string, RelayRequest, error) {
+	var b model.StudioBinding
+	var s model.Setting
+	var cfg xray.Config
+	var in model.Inbound
+	fail := func() (model.StudioBinding, string, RelayRequest, error) { return b, "", RelayRequest{}, errRoyal }
+	if owner <= 0 || a.Node == "" || !royalID.MatchString(a.Current) || tx.First(&b, "node = ?", a.Node).Error != nil ||
+		tx.First(&in, "id = ? AND user_id = ? AND tag = ? AND node_id IS NULL", b.Inbound, owner, b.Tag).Error != nil ||
+		tx.First(&s, "key = ?", "xrayTemplateConfig").Error != nil || json.Unmarshal([]byte(UnwrapXrayTemplateConfig(s.Value)), &cfg) != nil {
+		return fail()
+	}
+	p, e := getProfile(tx, owner)
+	if e != nil {
+		return fail()
+	}
+	routes, e := parseStudioRoutes(&cfg)
+	if e != nil || !routes.validBinding(b) {
+		return fail()
+	}
+	r := routes.relayRequest(studioTarget(b))
+	if r.providerSession(p.Lines[b.Node]) != a.Current {
+		return fail()
+	}
+	return b, s.Value, r, nil
+}
+
+// Probe outside the write transaction. Compare the binding and session again before committing.
+func (a RoyalAction) Run(owner int, probe func(RelayRequest) error, apply func() error) error {
+	b, _, r, e := a.read(studioDB(), owner)
+	if e != nil {
+		return e
+	}
+	if a.Next != "" {
+		if !royalID.MatchString(a.Next) || a.Next == a.Current || apply == nil {
+			return errRoyal
+		}
+		r.Password = strings.Replace(r.Password, "_session-"+a.Current, "_session-"+a.Next, 1)
+	}
+	if e = probe(r); e != nil || a.Next == "" {
+		return e
+	}
+	relayMutex.Lock()
+	defer relayMutex.Unlock()
+	const key = "xrayTemplateConfig"
+	var before, after string
+	next := r.outbound(studioTarget(b))
+	hash := resourceHash(next)
+	write := func(rollback bool) error {
+		studioLock.Lock()
+		defer studioLock.Unlock()
+		return studioDB().Transaction(func(tx *gorm.DB) error {
+			var locked model.Setting
+			if tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&locked, "key = ?", key).Error != nil {
+				return errRoyal
+			}
+			from, to := b.OutboundHash, hash
+			if !rollback {
+				current, raw, _, err := a.read(tx, owner)
+				if err != nil || current != b || raw != locked.Value {
+					return errRoyal
+				}
+				before = raw
+				var cfg map[string]json.RawMessage
+				var outs []json.RawMessage
+				if json.Unmarshal([]byte(UnwrapXrayTemplateConfig(raw)), &cfg) != nil || json.Unmarshal(cfg["outbounds"], &outs) != nil {
+					return errRoyal
+				}
+				found := false
+				for i, v := range outs {
+					if resourceHash(v) == from {
+						if found {
+							return errRoyal
+						}
+						outs[i] = next
+						found = true
+					}
+				}
+				if !found {
+					return errRoyal
+				}
+				cfg["outbounds"], err = json.Marshal(outs)
+				if err != nil {
+					return errRoyal
+				}
+				data, err := json.Marshal(cfg)
+				if err != nil {
+					return errRoyal
+				}
+				after = string(data)
+			} else {
+				from, to = to, from
+			}
+			old, value := before, after
+			if rollback {
+				old, value = after, before
+			}
+			q := tx.Model(&model.StudioBinding{}).Where("inbound = ? AND node = ? AND outbound_hash = ?", b.Inbound, b.Node, from).Update("outbound_hash", to)
+			if q.Error != nil || q.RowsAffected != 1 || validateStudioTemplate(tx, value) != nil {
+				return errRoyal
+			}
+			q = tx.Model(&model.Setting{}).Where("key = ? AND value = ?", key, old).Update("value", value)
+			if q.Error != nil || q.RowsAffected != 1 {
+				return errRoyal
+			}
+			return nil
+		})
+	}
+	if write(false) != nil {
+		return errRoyal
+	}
+	InvalidateSettingKey(key)
+	if apply() == nil {
+		return nil
+	}
+	if write(true) != nil {
+		return errors.New("应用失败，配置已变化，请检查节点状态")
+	}
+	InvalidateSettingKey(key)
+	if apply() != nil {
+		return errors.New("已还原配置，请检查 Xray 状态")
+	}
+	return errors.New("应用失败，已恢复原会话")
+}
