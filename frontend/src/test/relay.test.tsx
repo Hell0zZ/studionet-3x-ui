@@ -591,3 +591,37 @@ it('shows the DNS pause reason and keeps manual retest available', async () => {
   post.mockRestore();
   get.mockRestore();
 });
+
+it('tests an IPRoyal session before replacing it, keeps settings and shows zero scores', async () => {
+  const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true));
+  renderWithProviders(<RelayPage />);
+  const password = 'demo_country-my_session-abcD1234_lifetime-30m_streaming-1';
+  fireEvent.paste(screen.getByLabelText('快速导入'), {
+    clipboardData: {
+      getData: () => 'curl -x socks5://demo:' + password + '@geo.iproyal.com:12321',
+    },
+  });
+  const change = await screen.findByText('换一个会话并检测');
+  post.mockResolvedValueOnce(new Msg(false));
+  fireEvent.click(change);
+  await screen.findByText(/检测失败，未更换/);
+  expect(screen.getByDisplayValue(password)).toBeTruthy();
+  post.mockResolvedValueOnce(
+    new Msg(true, '', {
+      ip: '192.0.2.1',
+      country_code: 'MY',
+      city_name: 'Kuala Lumpur',
+      fraud_score: 0,
+    }),
+  );
+  fireEvent.click(change);
+  await screen.findByText('Kuala Lumpur');
+  expect(screen.getByText('0')).toBeTruthy();
+  const request = post.mock.calls.at(-1)?.[1] as { password: string };
+  expect(request.password).toMatch(
+    /^demo_country-my_session-[a-zA-Z0-9]{8}_lifetime-30m_streaming-1$/,
+  );
+  expect(request.password).not.toBe(password);
+  expect(screen.getByDisplayValue(request.password).getAttribute('type')).toBe('password');
+  post.mockRestore();
+});

@@ -36,6 +36,7 @@ import {
   Typography,
   theme,
 } from 'antd';
+import Royal from './Royal';
 import { countries } from './countries';
 import { HttpUtil } from '@/utils';
 import './relay.css';
@@ -75,6 +76,7 @@ export default function RelayPage() {
 export function RelayContent() {
   const [manage, setManage] = useState(false);
   const [form] = Form.useForm();
+  const [testing, setTesting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<Result | null>(null);
@@ -114,7 +116,7 @@ export function RelayContent() {
     setResult(null);
   }
   async function create(data: Record<string, unknown>) {
-    if (busy) return;
+    if (busy || testing) return;
     setBusy(true);
     setResult(null);
     setError('');
@@ -188,7 +190,7 @@ export function RelayContent() {
           <Button
             type="default"
             icon={manage ? <PlusOutlined aria-hidden /> : <UnorderedListOutlined aria-hidden />}
-            disabled={busy}
+            disabled={busy || testing}
             onClick={() => {
               setResult(null);
               setManage(!manage);
@@ -199,7 +201,7 @@ export function RelayContent() {
           {!manage && (
             <Button
               type="text"
-              disabled={busy}
+              disabled={busy || testing}
               icon={<ReloadOutlined aria-hidden />}
               onClick={reset}
             >
@@ -230,7 +232,7 @@ export function RelayContent() {
               setParsed(false);
             }}
             initialValues={{ protocol: 'socks' }}
-            disabled={busy}
+            disabled={busy || testing}
             autoComplete="off"
           >
             <div className="rl-pair">
@@ -369,6 +371,7 @@ export function RelayContent() {
                     />
                   </Form.Item>
                 </div>
+                <Royal lock={setTesting} />
               </>
             )}
             {direct && (

@@ -55,6 +55,7 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g.POST("/update", a.updateSetting)
 	g.POST("/studio", studioAdmin)
 	g.POST("/relay", a.createRelay)
+	g.POST("/relay/iproyal", a.iproyal)
 	g.GET("/relay", a.readRelays)
 	g.GET("/relay/:id", a.readRelays)
 	g.POST("/resetOutboundsTraffic", a.resetOutboundsTraffic)
