@@ -1,8 +1,26 @@
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
+import { countries } from '@/pages/relay/countries';
 import { RelayContent as RelayPage } from '@/pages/relay/RelayPage';
 import { ClipboardManager, HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
+
+function expectFlag(label: HTMLElement, code: string) {
+  const flag = label.querySelector('img.rl-country-flag[alt=""]');
+  expect(flag?.getAttribute('data-country')).toBe(code);
+  expect(flag?.getAttribute('src')).toBeTruthy();
+}
+
+it('finds all 20 flagged exit countries by code in the creation form', () => {
+  renderWithProviders(<RelayPage />);
+  const input = screen.getByRole('combobox', { name: '出口国家' });
+  fireEvent.mouseDown(input);
+  expect(countries).toHaveLength(20);
+  for (const { value, label } of countries) {
+    fireEvent.change(input, { target: { value: value.toLowerCase() } });
+    expectFlag(screen.getByText(label), value);
+  }
+});
 
 it('splits a pasted URL, sends structured fields, and clears the upstream secret', async () => {
   const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(
@@ -73,7 +91,7 @@ it('fills HTTP and SOCKS5 curl imports, preserving session credentials and clear
     expect(screen.getByDisplayValue('12321')).toBeTruthy();
     expect(screen.getByDisplayValue('demo')).toBeTruthy();
     expect(screen.getByDisplayValue(password).getAttribute('type')).toBe('password');
-    expect(screen.getByText('马来西亚 · MY')).toBeTruthy();
+    expectFlag(screen.getByText('马来西亚 · MY'), 'MY');
   }
   paste(
     "curl --proxy 'http\\://static.example:1337' --proxy-user 'demo-2:pass2' https\\://check.example",
@@ -457,8 +475,8 @@ it('previews all server nodes and falls back to owner nodes for earlier servers'
   renderWithProviders(<RelayPage />);
   fireEvent.click(screen.getByText('订阅管理'));
   await screen.findByText('整机 · 2 个节点 · 1 个可用');
-  expect(screen.getByText(/甲线路 · VLESS/)).toBeTruthy();
-  expect(screen.getByText(/乙线路 · SS.*已停用/)).toBeTruthy();
+  expectFlag(screen.getByText(/甲线路 · VLESS/), 'MY');
+  expectFlag(screen.getByText(/乙线路 · SS.*已停用/), 'TH');
   expect(screen.getByText(/v1\.0\.9.*同步 VLESS 和 SS 节点，旧版只同步 VLESS/)).toBeTruthy();
   expect(screen.getByText(/立即同步/)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: /^刷\s*新$/ }));
@@ -570,6 +588,36 @@ it('stops automatic status reads after a bounded wait and allows a manual refres
   }
 });
 
+it('shows the saved flag in the list and editor, searches by Chinese name and saves the new code', async () => {
+  const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [sampleRow]));
+  const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(status('ready'));
+  renderWithProviders(<RelayPage />);
+  fireEvent.click(screen.getByText('节点管理'));
+  fireEvent.change(screen.getByLabelText('搜索节点'), { target: { value: 'th' } });
+  expectFlag(await screen.findByText('泰国 · TH'), 'TH');
+  fireEvent.click(screen.getByRole('button', { name: /^编\s*辑$/ }));
+  const editor = within(await screen.findByRole('dialog'));
+  expectFlag(editor.getByText('泰国 · TH'), 'TH');
+  const input = editor.getByRole('combobox', { name: '出口国家' });
+  fireEvent.mouseDown(input);
+  fireEvent.change(input, { target: { value: '马来' } });
+  const option = await screen.findByText('马来西亚 · MY');
+  expectFlag(option, 'MY');
+  expect(screen.queryByText('美国 · US')).toBeNull();
+  fireEvent.click(option);
+  expectFlag(editor.getByText('马来西亚 · MY'), 'MY');
+  fireEvent.click(editor.getByText('保存修改'));
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  expect(post.mock.calls[1][1]).toEqual({
+    Action: 'line',
+    ID: sampleRow.node_id,
+    Name: sampleRow.label,
+    Country: 'MY',
+  });
+  get.mockRestore();
+  post.mockRestore();
+});
+
 it('keeps DNS overrides out of rename requests and explains the delete prerequisite', async () => {
   const get = vi
     .spyOn(HttpUtil, 'get')
@@ -579,6 +627,7 @@ it('keeps DNS overrides out of rename requests and explains the delete prerequis
   fireEvent.click(screen.getByText('节点管理'));
   fireEvent.click(await screen.findByRole('button', { name: /^编\s*辑$/ }));
   expect(await screen.findByText(/请先在节点列表停用/)).toBeTruthy();
+  expect(document.querySelector('img.rl-country-flag')).toBeNull();
   fireEvent.change(screen.getByLabelText('节点名称'), { target: { value: '新名称' } });
   fireEvent.click(screen.getByText('保存修改'));
   await waitFor(() => expect(get).toHaveBeenCalledTimes(2));

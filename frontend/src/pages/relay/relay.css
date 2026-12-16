@@ -223,6 +223,21 @@
 .rl-table {
   margin: 12px 0 18px;
 }
+.rl-country-label {
+  white-space: nowrap;
+}
+.rl-country-flag {
+  display: inline-block;
+  vertical-align: -0.12em;
+  margin-inline-end: 8px;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px rgb(128 128 128 / 24%);
+}
+.sn-row .rl-country-flag {
+  width: 18px;
+  height: 12px;
+  margin-inline-end: 5px;
+}
 @container (max-width: 760px) {
   .rl-table .ant-table-content table {
     display: block;

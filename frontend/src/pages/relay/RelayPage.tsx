@@ -38,6 +38,7 @@ import {
 } from 'antd';
 import Royal from './Royal';
 import { countries } from './countries';
+import CountrySelect from './CountrySelect';
 import { HttpUtil } from '@/utils';
 import './relay.css';
 import RelayManager from './RelayManager';
@@ -369,11 +370,7 @@ export function RelayContent() {
                     label="出口国家"
                     rules={[{ required: true, message: '请选择出口国家' }]}
                   >
-                    <Select
-                      placeholder="请选择出口国家"
-                      options={countries}
-                      showSearch={{ optionFilterProp: 'label' }}
-                    />
+                    <CountrySelect />
                   </Form.Item>
                   <Form.Item
                     label="主机"

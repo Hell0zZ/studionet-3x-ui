@@ -1,4 +1,5 @@
-import { countries, countryName } from './countries';
+import { countries } from './countries';
+import CountrySelect, { CountryLabel } from './CountrySelect';
 import { publicEntry, subscriptionURL } from './address';
 import { useState, useImperativeHandle, type Ref } from 'react';
 import { Alert, Button, Input, Modal, Popconfirm, Select, Space, Tag, Typography } from 'antd';
@@ -338,7 +339,8 @@ export default function StudioNet({
             {preview.map((n) => (
               <Tag key={n.node_id} color={n.health === 'ready' ? 'green' : 'default'}>
                 {n.name} · {n.protocol === 'ss' ? 'SS' : 'VLESS'}
-                {n.type === 'server_direct' ? ' · 直连' : ' · ' + countryName(n.country)}
+                {' · '}
+                {n.type === 'server_direct' ? '直连' : <CountryLabel code={n.country} />}
                 {n.health === 'ready'
                   ? ''
                   : ' · ' +
@@ -487,13 +489,10 @@ export default function StudioNet({
           {line?.type === 'residential' && (
             <label htmlFor="sn-country" style={{ display: 'grid', gap: 6 }}>
               出口国家
-              <Select
+              <CountrySelect
                 id="sn-country"
                 disabled={changingSNI}
                 aria-label="出口国家"
-                placeholder="请选择出口国家"
-                options={countries}
-                showSearch={{ optionFilterProp: 'label' }}
                 value={country || undefined}
                 onChange={setCountry}
               />

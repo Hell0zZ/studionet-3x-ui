@@ -1,5 +1,6 @@
 import { randomSession, RoyalCountdown } from './Royal';
 import { countryName } from './countries';
+import { CountryLabel } from './CountrySelect';
 import StudioNet, { type NodeEditor, type NodeInfo, health } from './StudioNet';
 import { useCallback, useEffect, useState, useRef } from 'react';
 import {
@@ -381,7 +382,7 @@ export default function RelayManager({
               ) : r.country ? (
                 <span>
                   <span className="rl-mobile">指定出口国家　</span>
-                  {countryName(r.country)}
+                  <CountryLabel code={r.country} />
                 </span>
               ) : (
                 <Tag color="gold">待选择</Tag>
