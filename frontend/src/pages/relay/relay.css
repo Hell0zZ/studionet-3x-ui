@@ -385,6 +385,11 @@
   flex-wrap: wrap;
   gap: 3px 7px;
 }
+@container (min-width: 761px) {
+  .rl-ip-line:has(.rl-royal-clock) {
+    min-width: 236px;
+  }
+}
 .rl-royal-clock {
   display: inline-flex;
   align-items: center;
@@ -400,6 +405,9 @@
     monospace;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+.relay-shell.is-dark .rl-royal-clock {
+  color: #7db8ff;
 }
 .rl-royal-clock[data-expired='true'] {
   color: #995700;
