@@ -399,3 +399,37 @@
     color: var(--rl-muted);
   }
 }
+
+.rl-copy-options {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+.rl-copy-options .ant-btn.rl-copy-choice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  height: auto;
+  text-align: left;
+  white-space: normal;
+}
+.rl-copy-description {
+  flex: 1;
+  min-width: 0;
+}
+.rl-copy-description small {
+  display: block;
+  opacity: 0.72;
+  line-height: 1.55;
+  margin-top: 3px;
+}
+.rl-copy-choice > .anticon,
+.rl-copy-action {
+  color: #1677ff;
+}
+.rl-copy-action {
+  flex-shrink: 0;
+  font-size: 13px;
+}

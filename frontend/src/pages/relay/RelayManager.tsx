@@ -24,7 +24,7 @@ import {
   QrcodeOutlined,
 } from '@ant-design/icons';
 import { HttpUtil } from '@/utils';
-import CopyLink, { copyLink } from './CopyLink';
+import CopyLink from './CopyLink';
 import { mixedLink, shareNode, type RelayNode } from './share';
 
 type Row = {
@@ -95,10 +95,9 @@ export default function RelayManager({
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
-  const [copied, setCopied] = useState('');
   const [selected, setSelected] = useState<{
     label: string;
-    failed: boolean;
+    copyOnly: boolean;
     link: string;
     yaml?: string;
     http?: string;
@@ -187,7 +186,6 @@ export default function RelayManager({
         results(),
       ]);
       setPolls(0);
-      setCopied('');
       if (res.success && Array.isArray(res.obj)) {
         setRows(res.obj);
         setError(actionError);
@@ -231,7 +229,6 @@ export default function RelayManager({
   async function show(row: Row, copy: boolean) {
     setBusy(true);
     setError('');
-    setCopied('');
     const res = await HttpUtil.get<RelayNode & { username: string; password: string }>(
       endpoint + '/' + row.id,
       undefined,
@@ -250,11 +247,7 @@ export default function RelayManager({
       setError('请检查服务器公网地址或节点凭据');
       return;
     }
-    if (copy && (await copyLink(info.link))) {
-      setCopied(row.label + ' · ' + (data.uuid ? 'VLESS' : 'SOCKS5') + ' 链接已复制');
-      return;
-    }
-    setSelected({ ...info, label: row.label, failed: copy });
+    setSelected({ ...info, label: row.label, copyOnly: copy });
   }
   return (
     <Card
@@ -316,7 +309,6 @@ export default function RelayManager({
           title="等待状态更新超时，请检查 Xray 运行状态后点击「刷新」。"
         />
       )}
-      {copied && <Alert showIcon type="success" title={copied} />}
       <Table<Row>
         className="rl-table"
         rowKey="id"
@@ -637,21 +629,18 @@ export default function RelayManager({
         </Space>
       </Modal>
       <Modal
-        title={selected?.label}
+        title={selected?.copyOnly ? '选择客户端 · ' + selected.label : selected?.label}
         open={!!selected}
         footer={null}
         destroyOnHidden
         onCancel={() => setSelected(null)}
       >
         {selected && (
-          <Space orientation="vertical" size="middle">
-            <QRCode type="svg" size={220} color="#111" bgColor="#fff" value={selected.link} />
-            <CopyLink
-              link={selected.link}
-              protocol={selected.http ? 'SOCKS5' : 'VLESS'}
-              failed={selected.failed}
-            />
-            {selected.http && <CopyLink link={selected.http} protocol="HTTP" />}
+          <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+            {!selected.copyOnly && (
+              <QRCode type="svg" size={220} color="#111" bgColor="#fff" value={selected.link} />
+            )}
+            <CopyLink {...selected} />
             {selected.yaml && (
               <Button
                 download={selected.label + '.yaml'}

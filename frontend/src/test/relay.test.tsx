@@ -170,9 +170,22 @@ it('fetches credentials only on demand and copies the persisted VLESS node', asy
   expect(get).toHaveBeenCalledTimes(1);
   fireEvent.change(screen.getByLabelText('分享地址'), { target: { value: '203.0.113.1' } });
   fireEvent.click(screen.getByRole('button', { name: '复制链接' }));
+  const choice = await screen.findByText('PassWall2');
+  expect(copy).not.toHaveBeenCalled();
+  fireEvent.click(choice);
   await waitFor(() =>
     expect(copy).toHaveBeenCalledWith(expect.stringContaining('vless://sample@203.0.113.1:32007?')),
   );
+  const link = copy.mock.calls[0][0];
+  await screen.findByText('已复制');
+  fireEvent.click(screen.getByText('V2ray'));
+  await waitFor(() => expect(copy).toHaveBeenCalledTimes(2));
+  expect(copy).toHaveBeenLastCalledWith(link);
+  expect(screen.getAllByText('已复制')).toHaveLength(1);
+  fireEvent.click(screen.getByText('Clash'));
+  await waitFor(() => expect(copy).toHaveBeenLastCalledWith(expect.stringMatching(/^proxies:/)));
+  expect(copy.mock.calls[2][0]).toContain('proxy-groups:');
+  expect(copy.mock.calls[2][0]).toContain('"support-x25519mlkem768":true');
   expect(get).toHaveBeenLastCalledWith('/panel/api/xray/relay/7', undefined, { silent: true });
   statusPost.mockRestore();
   copy.mockRestore();
@@ -381,7 +394,7 @@ it('uses the saved entry on creation and exposes a read-only link only when copy
   fireEvent.click(screen.getByRole('button', { name: '创建中转' }));
   await screen.findByDisplayValue('edge.example.org');
   expect(screen.queryByLabelText('VLESS 链接')).toBeNull();
-  fireEvent.click(screen.getByText('复制 VLESS 链接'));
+  fireEvent.click(screen.getByText('PassWall2'));
   const link = (await screen.findByLabelText('VLESS 链接')) as HTMLInputElement;
   expect(link.readOnly).toBe(true);
   expect(link.value).toContain('@edge.example.org:32000');
@@ -391,8 +404,8 @@ it('uses the saved entry on creation and exposes a read-only link only when copy
   });
   expect(screen.queryByLabelText('VLESS 链接')).toBeNull();
   copy.mockResolvedValue(true);
-  fireEvent.click(screen.getByText('复制 VLESS 链接'));
-  await screen.findByText('VLESS 链接已复制');
+  fireEvent.click(screen.getByText('PassWall2'));
+  await screen.findByText('已复制');
   expect(copy).toHaveBeenLastCalledWith(expect.stringContaining('@manual.example.org:32000'));
   copy.mockRestore();
   post.mockRestore();
@@ -413,10 +426,11 @@ it('keeps the manual share address on refresh and handles both clipboard failure
   fireEvent.click(screen.getByRole('button', { name: /^刷\s*新$/ }));
   await waitFor(() => expect(screen.getByText('复制链接').closest('button')!.disabled).toBe(false));
   fireEvent.click(screen.getByText('复制链接'));
+  fireEvent.click(await screen.findByText('PassWall2'));
   const link = (await screen.findByLabelText('VLESS 链接')) as HTMLInputElement;
   expect(link.readOnly).toBe(true);
   expect(link.value).toContain('@manual.example.org:32000');
-  fireEvent.click(screen.getByText('复制 VLESS 链接'));
+  fireEvent.click(screen.getByText('PassWall2'));
   await waitFor(() => expect(copy).toHaveBeenCalledTimes(2));
   expect(screen.queryByText(/已复制/)).toBeNull();
   expect(screen.getByText(/复制失败/)).toBeTruthy();

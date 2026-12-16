@@ -446,8 +446,8 @@ export function RelayContent() {
                 />
                 {share ? (
                   <>
-                    <Space wrap>
-                      <CopyLink key={server} link={share.link} protocol="VLESS" />
+                    <Space orientation="vertical" style={{ width: '100%' }}>
+                      <CopyLink key={server} {...share} />
                       <Button
                         download={result.label + '.yaml'}
                         href={'data:text/yaml;charset=utf-8,' + encodeURIComponent(share.yaml)}
