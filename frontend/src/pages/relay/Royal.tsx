@@ -30,16 +30,40 @@ const fields: Record<string, string> = {
   threat: '威胁',
   fraud_score: '风险分',
 };
-export function randomSession() {
+export function randomSession(...exclude: (string | undefined)[]) {
   const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-  let id = '';
-  while (id.length < 8) {
+  let id: string;
+  do {
+    id = '';
     for (const n of crypto.getRandomValues(new Uint8Array(12))) {
       if (n < 248) id += alphabet[n % 62];
       if (id.length === 8) break;
     }
-  }
+  } while (id.length < 8 || exclude.includes(id));
   return id;
+}
+
+// This is an unsaved form value. Applying or testing it always requires a click.
+export function suggestedSession(
+  info: RoyalInfo,
+  country: string,
+  current?: string,
+  previous?: string,
+) {
+  const q = info.quality;
+  if (
+    info.quality_enabled === false ||
+    !q ||
+    q.ip !== info.ip ||
+    (q.expected_country != null && q.expected_country !== (country ?? '')) ||
+    !(
+      Date.parse(q.expires_at) > Math.max(Date.parse(q.checked_at), info.server_time ?? Date.now())
+    ) ||
+    q.unavailable ||
+    q.passed !== false
+  )
+    return '';
+  return randomSession(current, previous);
 }
 
 // The server supplies an absolute expiry. Only the visible countdown ticks, never the table.
@@ -86,6 +110,7 @@ export default function Royal({
   const [result, setResult] = useState<{
     input: typeof input;
     info?: Info;
+    suggestion?: string;
     serverOffset?: number;
     error?: string;
   }>();
@@ -113,7 +138,7 @@ export default function Royal({
     result?.info &&
     result.info.quality_enabled !== false
   )
-    setResult({ ...result, info: { ip: result.info.ip, quality_enabled: false } });
+    setResult({ input, info: { ip: result.info.ip, quality_enabled: false } });
   if (
     host?.toLowerCase() !== 'geo.iproyal.com' ||
     Number(port) !== 12321 ||
@@ -125,12 +150,13 @@ export default function Royal({
     password.split('_lifetime-').length === 2
       ? /_lifetime-([1-9]|[1-5][0-9])m(?=_|$)/.exec(password)?.[1]
       : undefined;
-  const { info, error, serverOffset = 0 } = result ?? {};
+  const { info, error, suggestion, serverOffset = 0 } = result ?? {};
   async function check(change: boolean) {
     if (pending) return;
     const id = ++seq.current;
+    const candidateSession = change ? suggestion || randomSession(session) : session;
     const candidate = change
-      ? password.replace('_session-' + session, '_session-' + randomSession())
+      ? password.replace('_session-' + session, '_session-' + candidateSession)
       : password;
     setPending(change ? 'change' : 'test');
     lock(true);
@@ -159,6 +185,7 @@ export default function Royal({
       setResult({
         input: { ...input, password: candidate },
         info: msg.obj,
+        suggestion: suggestedSession(msg.obj, country, candidateSession, suggestion),
         serverOffset: clockOffset(msg.obj.server_time),
       });
     } catch {
@@ -222,6 +249,14 @@ export default function Royal({
                   country={country}
                   quality={info.quality}
                   serverOffset={serverOffset}
+                  failureHint={
+                    suggestion && (
+                      <Typography.Text type="warning" role="status">
+                        已生成新会话号 <Typography.Text code>{suggestion}</Typography.Text>
+                        ，点击「换一个会话并检测」后使用。
+                      </Typography.Text>
+                    )
+                  }
                 />
                 {info.quality ? (
                   <Typography.Text type="secondary">

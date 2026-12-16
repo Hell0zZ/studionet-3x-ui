@@ -1,6 +1,6 @@
 import { CheckCircleFilled, CloseCircleFilled } from '@ant-design/icons';
 import { Button, Descriptions, Modal, Space, Tag, Typography } from 'antd';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useRoyalClock } from './useRoyalClock';
 
 export type IPQuality = {
@@ -120,6 +120,7 @@ type QualityProps = {
   sessionExpiry?: number;
   compact?: boolean;
   invalid?: string;
+  failureHint?: ReactNode;
 };
 
 export function RoyalQuality({
@@ -130,6 +131,7 @@ export function RoyalQuality({
   sessionExpiry,
   compact,
   invalid,
+  failureHint,
 }: QualityProps) {
   const [open, setOpen] = useState(false);
   // Never show even the details of a report for another IP or session.
@@ -152,6 +154,7 @@ export function RoyalQuality({
     !Number.isFinite(deadline) ||
     typeof report.passed !== 'boolean';
   const passed = !expired && !uncertain && report?.passed === true;
+  const failure = !expired && !uncertain && report?.passed === false;
   const label = expired
     ? '质量已过期'
     : uncertain
@@ -193,11 +196,13 @@ export function RoyalQuality({
             详情
           </Button>
         )}
+        {compact && failure && failureHint}
       </Space>
       {!compact && (
         <>
           {reason && <Typography.Text type="secondary">{reason}</Typography.Text>}
           {checkedTime && <Typography.Text type="secondary">{checkedTime}</Typography.Text>}
+          {failure && failureHint}
         </>
       )}
       <Modal

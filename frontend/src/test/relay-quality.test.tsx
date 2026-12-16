@@ -34,6 +34,8 @@ const row = {
 const node = { ...row, health: 'ready', exit_ip: ip, quality: report };
 const status = { server_time: serverTime, quality_enabled: true, Nodes: [node] };
 const preview = { ip, server_time: serverTime, quality_enabled: true, quality: report };
+const flagged = { ...report, passed: false, fraud_score: 39, reasons: ['风险分大于零'] };
+const flaggedStatus = { ...status, Nodes: [{ ...node, quality: flagged }] };
 const setting = () => screen.getByRole('switch', { name: '自动查 IP 质量' });
 
 afterEach(() => {
@@ -250,5 +252,140 @@ it('reports a successful session change separately from quality failure even if 
   expect(screen.getAllByText('质量未知')).toHaveLength(2);
   expect(screen.getByText('IPRoyal · ' + royal_session)).toBeTruthy();
   expect(screen.getByText('实测出口 ' + ip + ' · IP2Location ↗')).toBeTruthy();
+  expect(screen.queryByText('重新生成')).toBeNull();
+  expect(screen.getByLabelText<HTMLInputElement>(/新会话号/).value).toBe('');
+  expect(post).toHaveBeenCalledTimes(3);
+});
+
+it('opens a local draft only for the matching, current failed report, and lets the user cancel', async () => {
+  const cases = [
+    { royal_expires_at: serverTime + 1500 },
+    { quality: report },
+    { quality: { ...flagged, unavailable: true } },
+    { exit_ip: '192.0.2.42' },
+    { royal_session: 'Another1' },
+    { country: 'TH' },
+    { quality: { ...flagged, expires_at: 'invalid' } },
+    { quality: undefined },
+  ];
+  const rows = cases.map((_, i) => ({ ...row, label: 'KL' + i, id: i + 1, node_id: 'node' + i }));
+  const Nodes = cases.map((change, i) => ({ ...node, ...rows[i], quality: flagged, ...change }));
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(serverTime + 3600000);
+  const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', rows));
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValue(new Msg(true, '', { ...status, Nodes }));
+  renderWithProviders(<RelayPage />);
+  await act(async () => {
+    fireEvent.click(screen.getByText('节点管理'));
+  });
+  fireEvent.click(screen.getByText('重新生成'));
+  const dialog = within(screen.getByRole('dialog'));
+  expect(dialog.getByText(/检测 .*更换 IP · KL0/)).toBeTruthy();
+  expect(dialog.getByText('风险分 39')).toBeTruthy();
+  expect(dialog.getByText(/已随机生成新会话号/)).toBeTruthy();
+  const input = dialog.getByLabelText<HTMLInputElement>(/新会话号/);
+  const first = input.value;
+  expect(first).toMatch(/^[a-zA-Z0-9]{8}$/);
+  expect(first).not.toBe(row.royal_session);
+  fireEvent.click(dialog.getByText('随机生成'));
+  expect(input.value).not.toBe(first);
+  expect(input.value).not.toBe(row.royal_session);
+  fireEvent.change(input, { target: { value: 'Manual01' } });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1600);
+  });
+  expect(input.value).toBe('Manual01');
+  expect(screen.queryByText('重新生成')).toBeNull();
+  expect(screen.queryByText(/建议重新生成会话号/)).toBeNull();
+  fireEvent.click(screen.getByRole('dialog').querySelector('.ant-modal-close')!);
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(get).toHaveBeenCalledTimes(1);
+});
+
+it('prepares another draft on a failed measurement and after a confirmed change without retrying', async () => {
+  const updated = 'New12345';
+  vi.spyOn(HttpUtil, 'get')
+    .mockResolvedValueOnce(new Msg(true, '', [row]))
+    .mockResolvedValueOnce(new Msg(true, '', [row]))
+    .mockResolvedValueOnce(new Msg(true, '', [{ ...row, royal_session: updated }]));
+  const measured = new Msg(true, '', { ...preview, quality: flagged });
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(new Msg(true, '', status))
+    .mockResolvedValueOnce(measured)
+    .mockResolvedValueOnce(new Msg(true, '', flaggedStatus))
+    .mockResolvedValueOnce(measured)
+    .mockResolvedValueOnce(
+      new Msg(true, '', {
+        ...status,
+        Nodes: [{ ...node, quality: flagged, royal_session: updated }],
+      }),
+    );
+  renderWithProviders(<RelayPage />);
+  fireEvent.click(screen.getByText('节点管理'));
+  fireEvent.click(await screen.findByText('检测 / 更换 IP'));
+  const dialog = within(screen.getByRole('dialog'));
+  const field = dialog.getByLabelText<HTMLInputElement>(/新会话号/);
+  const initial = field.value;
+  fireEvent.click(dialog.getByText('检测当前 IP'));
+  await dialog.findByText(/已随机生成新会话号/);
+  expect(field.value).toMatch(/^[a-zA-Z0-9]{8}$/);
+  expect(field.value).not.toBe(initial);
+  expect(field.value).not.toBe(row.royal_session);
+  expect(post.mock.calls[1][1]).toMatchObject({ current: row.royal_session, next: '' });
+  expect(post).toHaveBeenCalledTimes(3);
+  fireEvent.change(field, { target: { value: updated } });
+  fireEvent.click(dialog.getByText('检测并更换IP'));
+  await dialog.findByText(updated);
+  expect(dialog.getByText(/已随机生成新会话号/)).toBeTruthy();
+  expect(field.value).toMatch(/^[a-zA-Z0-9]{8}$/);
+  expect([updated, row.royal_session]).not.toContain(field.value);
+  expect(post.mock.calls[3][1]).toMatchObject({ current: row.royal_session, next: updated });
+  expect(post).toHaveBeenCalledTimes(5);
+});
+
+it('preserves a manually entered draft when the current IP fails a quality recheck', async () => {
+  vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [row]));
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(new Msg(true, '', status))
+    .mockResolvedValueOnce(new Msg(true, '', { ...preview, quality: flagged }))
+    .mockResolvedValueOnce(new Msg(true, '', flaggedStatus));
+  renderWithProviders(<RelayPage />);
+  fireEvent.click(screen.getByText('节点管理'));
+  fireEvent.click(await screen.findByText('检测 / 更换 IP'));
+  const field = screen.getByLabelText<HTMLInputElement>(/新会话号/);
+  fireEvent.change(field, { target: { value: 'Manual01' } });
+  fireEvent.click(screen.getByText('检测当前 IP'));
+  await screen.findByText(/建议重新生成会话号/);
+  expect(field.value).toBe('Manual01');
+  expect(post.mock.calls[1][1]).toMatchObject({ current: row.royal_session, next: '' });
+  expect(post).toHaveBeenCalledTimes(3);
+});
+
+it('leaves the imported password unchanged until the suggested session is confirmed', async () => {
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(new Msg(true, '', { enabled: true }))
+    .mockResolvedValueOnce(new Msg(true, '', { ...preview, quality: flagged }))
+    .mockResolvedValueOnce(new Msg(true, '', preview));
+  renderWithProviders(<RelayPage />);
+  pasteRoyal();
+  await waitFor(() => expect(setting().getAttribute('aria-checked')).toBe('true'));
+  fireEvent.click(screen.getByText('检测当前 IP'));
+  const notice = await screen.findByText(/已生成新会话号/);
+  const draft = notice.querySelector('code')?.textContent;
+  expect(draft).toMatch(/^[a-zA-Z0-9]{8}$/);
+  expect(draft).not.toBe(row.royal_session);
+  expect(screen.getByDisplayValue('fake_country-my_session-Test1234_lifetime-15m')).toBeTruthy();
+  expect(post).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByText('换一个会话并检测'));
+  await screen.findByText('质量通过');
+  expect(screen.queryByText(/已生成新会话号/)).toBeNull();
+  expect(post.mock.calls[2][1]).toMatchObject({
+    password: 'fake_country-my_session-' + draft + '_lifetime-15m',
+  });
   expect(post).toHaveBeenCalledTimes(3);
 });

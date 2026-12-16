@@ -1,4 +1,4 @@
-import { randomSession, RoyalCountdown } from './Royal';
+import { randomSession, RoyalCountdown, suggestedSession } from './Royal';
 import { clockOffset } from './useRoyalClock';
 import { RoyalQuality, lookupURL, type RoyalInfo } from './RoyalQuality';
 import QualitySwitch, { type QualitySetting } from './QualitySwitch';
@@ -60,6 +60,7 @@ export default function RelayManager({
 }) {
   const [royal, setRoyal] = useState<Row>();
   const [nextSession, setNextSession] = useState('');
+  const [manualSession, setManualSession] = useState(false);
   const [probe, setProbe] = useState<RoyalInfo>();
   const { sync: syncQuality } = qualitySetting;
   const [royalAction, setRoyalAction] = useState<'current' | 'change'>();
@@ -127,7 +128,11 @@ export default function RelayManager({
         setRows((current) =>
           current.map((r) => (r.node_id === row.node_id ? { ...r, royal_session: next } : r)),
         );
-        setNextSession('');
+        setManualSession(false);
+        setNextSession(suggestedSession(info, row.country, next, row.royal_session));
+      } else if (!manualSession) {
+        const suggestion = suggestedSession(info, row.country, row.royal_session, nextSession);
+        if (suggestion) setNextSession(suggestion);
       }
     } catch {
       setRoyalError('请求中断，请刷新后确认当前会话。');
@@ -319,6 +324,15 @@ export default function RelayManager({
     if (n?.quality && (n.royal_session !== row.royal_session || n.country !== row.country))
       return '会话或出口国家已变化，请重新检测。';
   }
+  const royalBusy = busy || checking || pendingRoyal || qualitySetting.busy;
+  function openRoyal(row: Row) {
+    const n = checks.get(row.node_id);
+    setRoyal(row);
+    setProbe(n?.exit_ip && n.quality ? { ip: n.exit_ip, quality: n.quality } : undefined);
+    setRoyalError('');
+    setManualSession(false);
+    setNextSession(randomSession(row.royal_session));
+  }
   const checked = royal && checks.get(royal.node_id);
   const active = royal && rows.find((row) => row.node_id === royal.node_id);
   const stale =
@@ -505,6 +519,18 @@ export default function RelayManager({
                         invalid={qualityIssue(r, n)}
                         serverOffset={serverOffset}
                         sessionExpiry={n?.royal_expires_at}
+                        failureHint={
+                          <Button
+                            type="link"
+                            size="small"
+                            aria-label={'为' + r.label + '重新生成会话号'}
+                            title="生成新会话号，确认后才切换"
+                            disabled={royalBusy}
+                            onClick={() => openRoyal(r)}
+                          >
+                            重新生成
+                          </Button>
+                        }
                       />
                     ))}
                   <Typography.Text type="secondary">
@@ -605,13 +631,8 @@ export default function RelayManager({
                 {r.royal_session && (
                   <Button
                     className="rl-change-ip"
-                    disabled={busy || checking || pendingRoyal || qualitySetting.busy}
-                    onClick={() => {
-                      setRoyal(r);
-                      setProbe(undefined);
-                      setRoyalError('');
-                      setNextSession(randomSession());
-                    }}
+                    disabled={royalBusy}
+                    onClick={() => openRoyal(r)}
                   >
                     检测 / 更换 IP
                   </Button>
@@ -701,6 +722,13 @@ export default function RelayManager({
                     }
                     serverOffset={serverOffset}
                     sessionExpiry={checked?.royal_expires_at}
+                    failureHint={
+                      <Typography.Text type="warning" role="status">
+                        {manualSession || !nextSession
+                          ? '建议重新生成会话号，确认后再切换。'
+                          : '已随机生成新会话号，点击「检测并更换IP」后才会切换。'}
+                      </Typography.Text>
+                    }
                   />
                   {!stale && (
                     <Typography.Text type="secondary">
@@ -721,9 +749,18 @@ export default function RelayManager({
                 placeholder="手动输入或随机生成"
                 value={nextSession}
                 disabled={pendingRoyal}
-                onChange={(e) => setNextSession(e.target.value.trim())}
+                onChange={(e) => {
+                  setManualSession(true);
+                  setNextSession(e.target.value.trim());
+                }}
               />
-              <Button disabled={pendingRoyal} onClick={() => setNextSession(randomSession())}>
+              <Button
+                disabled={pendingRoyal}
+                onClick={() => {
+                  setManualSession(false);
+                  setNextSession(randomSession(royal?.royal_session, nextSession));
+                }}
+              >
                 随机生成
               </Button>
             </Space.Compact>
