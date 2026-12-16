@@ -690,7 +690,12 @@ it('shows only explicitly configured IPRoyal lifetimes from real-world curl synt
     }
     paste('_lifetime-15m', 'example.org');
     expect(screen.queryByText(/设定时长/)).toBeNull();
-    expect(post).not.toHaveBeenCalled();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith(
+      '/panel/api/xray/relay/iproyal/quality',
+      {},
+      { silent: true },
+    );
   } finally {
     post.mockRestore();
   }

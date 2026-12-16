@@ -274,6 +274,10 @@ func bindStudio(tx *gorm.DB, in model.Inbound, email, raw string, r RelayRequest
 	if r.providerSession(line) != "" {
 		if preview, ok := r.royalPreview(in.UserId); ok {
 			line.recordExit(preview.ip, b.OutboundHash, preview.start)
+			if !p.QualityDisabled && preview.quality != nil && preview.quality.ExpectedCountry == line.Country {
+				line.Quality = preview.quality
+				line.QualityProbeAt = preview.measured
+			}
 		}
 	}
 	p.Lines[b.Node] = line

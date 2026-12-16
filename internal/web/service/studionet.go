@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/ipquality"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -40,8 +41,10 @@ type StudioLine struct {
 	ID, Country    string
 	PausedAt       string
 	LastExit       string
-	LastExitHash   string `json:",omitempty"`
-	RoyalStartedAt int64  `json:",omitempty"`
+	LastExitHash   string            `json:",omitempty"`
+	RoyalStartedAt int64             `json:",omitempty"`
+	Quality        *ipquality.Report `json:",omitempty"`
+	QualityProbeAt int64             `json:",omitempty"`
 	Override       *Policy
 	Generation     uint64
 	Observation
@@ -76,11 +79,12 @@ func (p *profile) newLink(g *model.StudioGrant) string {
 }
 
 type profile struct {
-	LinkKey  string
-	Nonces   map[string]string
-	Entry    string
-	Policies map[string]Policy
-	Lines    map[string]*StudioLine
+	QualityDisabled bool `json:",omitempty"`
+	LinkKey         string
+	Nonces          map[string]string
+	Entry           string
+	Policies        map[string]Policy
+	Lines           map[string]*StudioLine
 }
 type StudioRequest struct {
 	Action, ID, Name, Scope, Filter, Entry, Country, Provider string
@@ -104,8 +108,10 @@ type studioRow struct {
 }
 type studioItem struct {
 	studioRow
-	RoyalMinutes                                 int   `json:"royal_minutes,omitempty"`
-	RoyalExpiresAt                               int64 `json:"royal_expires_at,omitempty"`
+	Quality                                      *ipquality.Report `json:"quality,omitempty"`
+	RoyalSession                                 string            `json:"royal_session,omitempty"`
+	RoyalMinutes                                 int               `json:"royal_minutes,omitempty"`
+	RoyalExpiresAt                               int64             `json:"royal_expires_at,omitempty"`
 	InboundID                                    int
 	Failure, Resolver, ResolverCountry, Evidence string
 	Millis                                       int
@@ -118,6 +124,7 @@ type studioItem struct {
 	inbound                                      model.Protocol
 }
 type studioView struct {
+	QualityEnabled                   bool  `json:"quality_enabled"`
 	ServerTime                       int64 `json:"server_time"`
 	Server, Entry, Token, ServerName string
 	Running                          bool
@@ -329,6 +336,7 @@ func (p profile) studioItems(db *gorm.DB, rows []model.Inbound, running bool) ([
 		validBinding := routes.validBinding(b)
 		if req := routes.relayRequest(target); validBinding && b.OutboundHash != "" && req.providerSession(l) != "" {
 			n.royalHash = b.OutboundHash
+			n.RoyalSession = req.RoyalSession()
 			n.RoyalMinutes = req.royalMinutes()
 			if l.LastExitHash == n.royalHash && net.ParseIP(l.LastExit) != nil {
 				n.IP = l.LastExit
@@ -368,6 +376,12 @@ func (p profile) studioItems(db *gorm.DB, rows []model.Inbound, running bool) ([
 			if start := l.royalStart(n.IP, n.royalHash); start > 0 {
 				n.RoyalExpiresAt = start + int64(n.RoyalMinutes)*time.Minute.Milliseconds()
 			}
+		}
+		if q := l.Quality; !p.QualityDisabled && q != nil && n.royalHash != "" && n.royalHash == l.LastExitHash &&
+			q.IP == n.IP && q.IP == l.LastExit && q.ExpectedCountry == n.Country {
+			report := *q
+			report.Until(n.RoyalExpiresAt)
+			n.Quality = &report
 		}
 		invalidPolicy := providers[n.DNS.Provider] == ""
 		if invalidPolicy {
@@ -418,6 +432,7 @@ func studioRead(db *gorm.DB, owner int, running bool, now time.Time) (studioView
 		return v, p, e
 	}
 	v.Server = inst.Server
+	v.QualityEnabled = !p.QualityDisabled
 	v.Entry = p.Entry
 	v.Policies = p.Policies
 	v.Running = running
@@ -562,6 +577,9 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 						l.Override = &policy
 					}
 					l.Country = r.Country
+					if l.Country != n.Country {
+						l.Quality = nil
+					}
 					if l.Country != n.Country || p.policy(l) != n.DNS {
 						l.invalidateProbe()
 					}

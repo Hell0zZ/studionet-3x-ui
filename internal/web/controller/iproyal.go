@@ -2,17 +2,16 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/mhsanaei/3x-ui/v3/internal/ipquality"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/session"
 )
@@ -52,6 +51,31 @@ func royalGet(ctx context.Context, endpoint string, proxy *url.URL, limit int64)
 	return b
 }
 
+func (a *XraySettingController) royalQuality(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 512)
+	user := session.GetLoginUser(c)
+	var input struct {
+		Enabled *bool `json:"enabled" form:"enabled"`
+	}
+	if user == nil || (c.Request.ContentLength != 0 && c.ShouldBind(&input) != nil) {
+		jsonObj(c, nil, errors.New("无效请求"))
+		return
+	}
+	enabled, err := service.RoyalQualityEnabled(user.Id, input.Enabled)
+	jsonObj(c, gin.H{"enabled": enabled}, err)
+}
+
+type royalInfo struct {
+	IP             string            `json:"ip"`
+	ServerTime     int64             `json:"server_time"`
+	QualityEnabled bool              `json:"quality_enabled"`
+	Quality        *ipquality.Report `json:"quality,omitempty"`
+	CountryName    string            `json:"country_name,omitempty"`
+	CityName       string            `json:"city_name,omitempty"`
+	AS             string            `json:"as,omitempty"`
+}
+
 func (a *XraySettingController) iproyal(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	var r service.RelayRequest
@@ -62,9 +86,10 @@ func (a *XraySettingController) iproyal(c *gin.Context) {
 		return
 	}
 	start := time.Now()
-	info, err := royalLookup(c.Request.Context(), r)
-	if ip, ok := info["ip"].(string); ok && err == nil {
-		r.RememberRoyalPreview(user.Id, ip, start)
+	info, err := royalLookup(c.Request.Context(), user.Id, r)
+	if err == nil {
+		r.RememberRoyalQuality(user.Id, info.IP, start, info.Quality)
+		info.ServerTime = time.Now().UnixMilli()
 	}
 	jsonObj(c, info, err)
 }
@@ -78,24 +103,27 @@ func (a *XraySettingController) savedRoyal(c *gin.Context) {
 		jsonObj(c, nil, errors.New("无效请求"))
 		return
 	}
-	var info map[string]any
-	err := action.Run(user.Id, func(r service.RelayRequest) (string, error) {
+	var info *royalInfo
+	err := action.RunWithQuality(user.Id, func(r service.RelayRequest) (string, *ipquality.Report, error) {
 		var e error
-		info, e = royalLookup(c.Request.Context(), r)
-		if e == nil && action.Next != "" && service.StudioBackup() != nil {
-			return "", errors.New("无法备份，未更换会话")
+		info, e = royalLookup(c.Request.Context(), user.Id, r)
+		if e != nil {
+			return "", nil, e
 		}
-		ip, _ := info["ip"].(string)
-		return ip, e
+		if action.Next != "" && service.StudioBackup() != nil {
+			return "", nil, errors.New("无法备份，未更换会话")
+		}
+		return info.IP, info.Quality, nil
 	}, a.relayApply())
 	if err != nil {
 		jsonObj(c, nil, err)
 		return
 	}
+	info.ServerTime = time.Now().UnixMilli()
 	jsonObj(c, info, nil)
 }
 
-func royalLookup(parent context.Context, r service.RelayRequest) (map[string]any, error) {
+func royalLookup(parent context.Context, owner int, r service.RelayRequest) (*royalInfo, error) {
 	proxy := royalProxy(r)
 	if proxy == nil {
 		return nil, errors.New("无效的 IPRoyal 配置")
@@ -107,18 +135,20 @@ func royalLookup(parent context.Context, r service.RelayRequest) (map[string]any
 	if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || ip.IsPrivate() {
 		return nil, errors.New("未获取到出口 IP，请检查代理账号和连接")
 	}
-	// Only the observed address goes to IP2Location, never the proxy credentials.
-	q := url.Values{"ip": {ip.String()}}
-	if key := os.Getenv("IP2LOCATION_API_KEY"); key != "" {
-		q.Set("key", key)
+	return royalResult(ctx, owner, ip.String(), r.Country, ipquality.Check)
+}
+
+func royalResult(ctx context.Context, owner int, ip, country string, lookup func(context.Context, string, string) *ipquality.Report) (*royalInfo, error) {
+	// Failure to read the preference must never imply consent to a lookup.
+	enabled, err := service.RoyalQualityEnabled(owner, nil)
+	if err != nil {
+		return nil, errors.New("无法读取 IP 质量查询设置，请重试")
 	}
-	lookup, stop := context.WithTimeout(ctx, 5*time.Second)
-	defer stop()
-	data := royalGet(lookup, "https://api.ip2location.io/?"+q.Encode(), nil, 65536)
-	var info map[string]any
-	if json.Unmarshal(data, &info) != nil || info["ip"] != ip.String() || info["country_code"] == nil {
-		info = map[string]any{"ip": ip.String()}
+	info := &royalInfo{IP: ip, QualityEnabled: enabled}
+	if enabled {
+		q := lookup(ctx, ip, country)
+		info.Quality = q
+		info.CountryName, info.CityName, info.AS = q.CountryName, q.CityName, q.AS
 	}
-	delete(info, "message")
 	return info, nil
 }

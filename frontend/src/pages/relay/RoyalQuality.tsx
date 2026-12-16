@@ -1,0 +1,250 @@
+import { CheckCircleFilled, CloseCircleFilled } from '@ant-design/icons';
+import { Button, Descriptions, Modal, Space, Tag, Typography } from 'antd';
+import { useState } from 'react';
+import { useRoyalClock } from './useRoyalClock';
+
+export type IPQuality = {
+  ip: string;
+  expected_country?: string;
+  checked_at: string;
+  expires_at: string;
+  passed: boolean;
+  reasons: string[];
+  unavailable?: boolean;
+  geo?: Record<string, string>;
+  proxy?: Record<string, string>;
+  flags?: Record<string, boolean>;
+  fraud_score?: number;
+  country_code?: string;
+  country_name?: string;
+  city_name?: string;
+  as?: string;
+  usage_type?: string;
+  as_usage_type?: string;
+  is_proxy?: boolean;
+};
+
+export type RoyalInfo = {
+  ip: string;
+  country_name?: string;
+  city_name?: string;
+  as?: string;
+  server_time?: number;
+  quality_enabled?: boolean;
+  quality?: IPQuality;
+};
+
+export const lookupURL = (ip: string) => 'https://www.ip2location.com/' + encodeURIComponent(ip);
+
+const labels: Record<string, string> = {
+  Permalink: '永久链接',
+  'IP Address': 'IP 地址',
+  Country: '国家或地区',
+  Region: '省州',
+  City: '城市',
+  'Coordinates of City': '城市坐标',
+  ISP: '运营商',
+  'Local Time': '当地时间',
+  Domain: '域名',
+  'Net Speed': '网络类型',
+  'IDD & Area Code': '国际冠码与区号',
+  'ZIP Code': '邮编',
+  'Weather Station': '气象站',
+  'Mobile Carrier': '移动运营商',
+  'Mobile Country Code': '移动国家码',
+  'Mobile Network Code': '移动网络码',
+  Elevation: '海拔',
+  'Usage Type': '用途',
+  'Address Type': '地址类型',
+  Category: '类别',
+  District: '区县',
+  ASN: '自治系统号',
+  'AS Domain': '自治系统域名',
+  'AS CIDR': '自治系统网段',
+  'AS Usage Type': '自治系统用途',
+  'Olson Time Zone': 'Olson 时区',
+  'Anonymous Proxy': '匿名代理',
+  'Proxy Country': '代理国家或地区',
+  'Proxy Region': '代理省州',
+  'Proxy City': '代理城市',
+  'Proxy ISP': '代理运营商',
+  'Proxy Domain': '代理域名',
+  'Proxy Usage Type': '代理用途',
+  'Proxy Type': '代理类型',
+  'Proxy ASN': '代理自治系统号',
+  Threat: '威胁',
+  'Last Seen': '最近发现',
+  Provider: '服务商',
+  'Fraud Score': '风险分',
+  is_proxy: '代理',
+  is_vpn: 'VPN',
+  is_tor: 'Tor 网络',
+  is_data_center: '数据中心',
+  is_public_proxy: '公共代理',
+  is_web_proxy: '网页代理',
+  is_web_crawler: '网络爬虫',
+  is_ai_crawler: 'AI 爬虫',
+  is_bogon: '保留地址',
+  is_residential_proxy: '住宅代理',
+  is_consumer_privacy_network: '个人隐私网络',
+  is_enterprise_private_network: '企业专用网络',
+  is_spammer: '垃圾邮件来源',
+  is_scanner: '扫描器',
+  is_botnet: '僵尸网络',
+};
+
+type Fields = Record<string, string | number | boolean | undefined>;
+
+function Section({ title, values }: { title: string; values: Fields }) {
+  const keys = [...new Set([...Object.keys(labels), ...Object.keys(values)])];
+  const items = keys
+    .filter((key) => Object.hasOwn(values, key) && values[key] != null)
+    .map((key) => {
+      const value = values[key];
+      return {
+        key,
+        label: Object.hasOwn(labels, key) ? labels[key] : key,
+        children:
+          typeof value === 'boolean' ? (value ? '是' : '否') : value || value === 0 ? value : '—',
+      };
+    });
+  if (!items.length) return null;
+  return <Descriptions bordered size="small" column={1} title={title} items={items} />;
+}
+
+type QualityProps = {
+  ip: string;
+  country?: string;
+  quality?: IPQuality;
+  serverOffset: number;
+  sessionExpiry?: number;
+  compact?: boolean;
+  invalid?: string;
+};
+
+export function RoyalQuality({
+  ip,
+  country,
+  quality,
+  serverOffset,
+  sessionExpiry,
+  compact,
+  invalid,
+}: QualityProps) {
+  const [open, setOpen] = useState(false);
+  // Never show even the details of a report for another IP or session.
+  const mismatch =
+    quality?.expected_country != null && quality.expected_country !== (country ?? '');
+  const report = !invalid && !mismatch && ip && quality?.ip === ip ? quality : undefined;
+  const checked = Date.parse(report?.checked_at ?? '');
+  const expires = Date.parse(report?.expires_at ?? '');
+  const deadline = Math.min(expires, sessionExpiry ?? Infinity) - serverOffset;
+  const now = useRoyalClock(deadline);
+  if (!quality && !invalid && compact)
+    return <Typography.Text type="secondary">质量待测</Typography.Text>;
+
+  const expired = now >= deadline;
+  const checkedTime = Number.isFinite(checked) && '查询时间 ' + new Date(checked).toLocaleString();
+  const uncertain =
+    !report ||
+    report.unavailable ||
+    !(expires > checked) ||
+    !Number.isFinite(deadline) ||
+    typeof report.passed !== 'boolean';
+  const passed = !expired && !uncertain && report?.passed === true;
+  const label = expired
+    ? '质量已过期'
+    : uncertain
+      ? '质量未知'
+      : passed
+        ? '质量通过'
+        : '质量未通过';
+  const reason =
+    invalid ||
+    (mismatch
+      ? '出口国家已变化，请重新检测。'
+      : quality && !report
+        ? '出口 IP 已变化，请重新检测。'
+        : expired
+          ? '会话或质量报告已过期，请重新检测。'
+          : report?.reasons?.join(' · ') || (uncertain ? '无法确认 IP 质量，请稍后重试。' : ''));
+  const tag = (
+    <Tag
+      color={passed ? 'success' : 'error'}
+      icon={passed ? <CheckCircleFilled aria-hidden /> : <CloseCircleFilled aria-hidden />}
+    >
+      {label}
+    </Tag>
+  );
+  return (
+    <div className="rl-quality">
+      <Space size={6} wrap>
+        {tag}
+        {report?.fraud_score != null && (
+          <Typography.Text>风险分 {report.fraud_score}</Typography.Text>
+        )}
+        {ip && (
+          <Button
+            type="link"
+            size="small"
+            aria-label={'查看 ' + ip + ' 质量详情'}
+            onClick={() => setOpen(true)}
+          >
+            详情
+          </Button>
+        )}
+      </Space>
+      {!compact && (
+        <>
+          {reason && <Typography.Text type="secondary">{reason}</Typography.Text>}
+          {checkedTime && <Typography.Text type="secondary">{checkedTime}</Typography.Text>}
+        </>
+      )}
+      <Modal
+        title={'IP 质量详情 · ' + ip}
+        open={open}
+        onCancel={() => setOpen(false)}
+        width={860}
+        footer={null}
+        destroyOnHidden
+      >
+        <div className="rl-quality-detail">
+          <Space wrap>
+            {tag}
+            <a href={lookupURL(ip)} target="_blank" rel="noreferrer">
+              IP2Location ↗
+            </a>
+            {checkedTime && <Typography.Text type="secondary">{checkedTime}</Typography.Text>}
+          </Space>
+          {reason && <Typography.Text>{reason}</Typography.Text>}
+          <Typography.Text type="secondary">
+            通过条件为出口国家一致、IP 和所属网络均为固定宽带 ISP、风险分为
+            0、数据完整且无代理或风险标记。结果不影响节点转发或 DNS 检测。
+          </Typography.Text>
+          {report && (
+            <div className="rl-quality-tables">
+              <Section
+                title="地理与网络"
+                values={{
+                  Country: report.country_name || report.country_code,
+                  City: report.city_name,
+                  所属网络: report.as,
+                  'Usage Type': report.usage_type,
+                  'AS Usage Type': report.as_usage_type,
+                  ...report.geo,
+                }}
+              />
+              <div className="rl-quality-risk">
+                <Section
+                  title="代理与风险"
+                  values={{ 'Fraud Score': report.fraud_score, ...report.proxy }}
+                />
+                <Section title="代理标记" values={{ is_proxy: report.is_proxy, ...report.flags }} />
+              </div>
+            </div>
+          )}
+        </div>
+      </Modal>
+    </div>
+  );
+}

@@ -514,3 +514,32 @@
     padding-inline: 5px;
   }
 }
+
+.rl-quality,
+.rl-quality-detail,
+.rl-quality-tables,
+.rl-quality-risk {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.rl-quality {
+  gap: 3px;
+}
+.rl-quality .ant-btn-link {
+  padding-inline: 0;
+  font-size: inherit;
+}
+.rl-quality-tables {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
+  align-items: start;
+  max-height: 55vh;
+  overflow-y: auto;
+}
+.rl-quality-tables .ant-descriptions-header {
+  margin-bottom: 6px;
+}
+.rl-quality-tables .ant-descriptions-item-label {
+  width: 36%;
+}

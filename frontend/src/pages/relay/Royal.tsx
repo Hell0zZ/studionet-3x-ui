@@ -2,8 +2,11 @@ import { ClockCircleOutlined } from '@ant-design/icons';
 import { Alert, Button, Form, Space, Descriptions, Typography } from 'antd';
 import { useState, useEffect, useRef } from 'react';
 import { HttpUtil } from '@/utils';
+import { RoyalQuality, lookupURL, type RoyalInfo } from './RoyalQuality';
+import { useRoyalClock, clockOffset } from './useRoyalClock';
+import QualitySwitch, { type QualitySetting } from './QualitySwitch';
 
-type Info = Record<string, unknown>;
+type Info = RoyalInfo & Record<string, unknown>;
 const fields: Record<string, string> = {
   country_name: '国家',
   region_name: '地区',
@@ -41,24 +44,7 @@ export function randomSession() {
 
 // The server supplies an absolute expiry. Only the visible countdown ticks, never the table.
 export function RoyalCountdown({ deadline, minutes }: { deadline: number; minutes?: number }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    let timer: number | undefined;
-    function tick() {
-      window.clearTimeout(timer);
-      if (document.hidden) return;
-      const time = Date.now();
-      setNow(time);
-      const left = deadline - time;
-      if (left > 0) timer = window.setTimeout(tick, left % 1000 || 1000);
-    }
-    tick();
-    document.addEventListener('visibilitychange', tick);
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener('visibilitychange', tick);
-    };
-  }, [deadline]);
+  const now = useRoyalClock(deadline, true);
   const left = Math.max(0, Math.ceil((deadline - now) / 1000));
   const value =
     String(Math.floor(left / 60)).padStart(2, '0') + ':' + String(left % 60).padStart(2, '0');
@@ -81,16 +67,28 @@ export function RoyalCountdown({ deadline, minutes }: { deadline: number; minute
   );
 }
 
-export default function Royal({ lock }: { lock: (v: boolean) => void }) {
+export default function Royal({
+  lock,
+  qualitySetting,
+}: {
+  lock: (v: boolean) => void;
+  qualitySetting: QualitySetting;
+}) {
   const form = Form.useFormInstance();
   const password: string = Form.useWatch('password', form) ?? '';
   const host = Form.useWatch('host', form);
   const port = Form.useWatch('port', form);
   const username = Form.useWatch('username', form);
   const protocol = Form.useWatch('protocol', form);
+  const country = Form.useWatch('country', form);
   const session = /_session-([A-Za-z0-9]{8})(?=_|$)/.exec(password)?.[1];
-  const input = { host, port, protocol, username, password };
-  const [result, setResult] = useState<{ input: typeof input; info?: Info; error?: string }>();
+  const input = { host, port, protocol, username, password, country };
+  const [result, setResult] = useState<{
+    input: typeof input;
+    info?: Info;
+    serverOffset?: number;
+    error?: string;
+  }>();
   const [pending, setPending] = useState('');
   const seq = useRef(0);
   useEffect(() => {
@@ -98,17 +96,24 @@ export default function Royal({ lock }: { lock: (v: boolean) => void }) {
     return () => {
       request.current++;
     };
-  }, [host, port, protocol, username, password]);
+  }, [host, port, protocol, username, password, country]);
   // A newly pasted session or lifetime must never show the previous probe.
   if (
     result &&
     (result.input.password !== password ||
       result.input.host !== host ||
+      result.input.country !== country ||
       result.input.port !== port ||
       result.input.protocol !== protocol ||
       result.input.username !== username)
   )
     setResult(undefined);
+  else if (
+    qualitySetting.enabled === false &&
+    result?.info &&
+    result.info.quality_enabled !== false
+  )
+    setResult({ ...result, info: { ip: result.info.ip, quality_enabled: false } });
   if (
     host?.toLowerCase() !== 'geo.iproyal.com' ||
     Number(port) !== 12321 ||
@@ -120,7 +125,7 @@ export default function Royal({ lock }: { lock: (v: boolean) => void }) {
     password.split('_lifetime-').length === 2
       ? /_lifetime-([1-9]|[1-5][0-9])m(?=_|$)/.exec(password)?.[1]
       : undefined;
-  const { info, error } = result ?? {};
+  const { info, error, serverOffset = 0 } = result ?? {};
   async function check(change: boolean) {
     if (pending) return;
     const id = ++seq.current;
@@ -136,16 +141,26 @@ export default function Royal({ lock }: { lock: (v: boolean) => void }) {
         { ...input, password: candidate },
         { silent: true },
       );
-      if (seq.current !== id || form.getFieldValue('password') !== password) return;
+      if (
+        seq.current !== id ||
+        form.getFieldValue('password') !== password ||
+        form.getFieldValue('country') !== country
+      )
+        return;
       if (!msg.success || !msg.obj?.ip) {
         setResult({ input, error: '检测失败，未更换会话。请检查代理账号和连接。' });
         return;
       }
+      qualitySetting.sync(msg.obj.quality_enabled);
       if (change) {
         form.resetFields(['password']);
         form.setFieldValue('password', candidate);
       }
-      setResult({ input: { ...input, password: candidate }, info: msg.obj });
+      setResult({
+        input: { ...input, password: candidate },
+        info: msg.obj,
+        serverOffset: clockOffset(msg.obj.server_time),
+      });
     } catch {
       if (seq.current === id) setResult({ input, error: '检测失败，请稍后再试。' });
     } finally {
@@ -153,10 +168,10 @@ export default function Royal({ lock }: { lock: (v: boolean) => void }) {
       setPending('');
     }
   }
-  const values = { ...info, ...(info?.proxy as Info) };
+  const values = { ...info, ...(info?.proxy as Record<string, unknown>) };
   return (
     <div style={{ marginBottom: 18 }}>
-      <Space direction="vertical" style={{ width: '100%' }} size={12}>
+      <Space orientation="vertical" style={{ width: '100%' }} size={12}>
         <Space wrap>
           <Typography.Text strong>IPRoyal 动态住宅</Typography.Text>
           <Typography.Text type="secondary">当前会话 {session}</Typography.Text>
@@ -168,7 +183,7 @@ export default function Royal({ lock }: { lock: (v: boolean) => void }) {
         </Space>
         <Space wrap>
           <Button
-            disabled={!username || !!pending}
+            disabled={!username || !!pending || qualitySetting.busy}
             loading={pending === 'test'}
             onClick={() => check(false)}
           >
@@ -176,48 +191,62 @@ export default function Royal({ lock }: { lock: (v: boolean) => void }) {
           </Button>
           <Button
             type="primary"
-            disabled={!username || !!pending}
+            disabled={!username || !!pending || qualitySetting.busy}
             loading={pending === 'change'}
             onClick={() => check(true)}
           >
             换一个会话并检测
           </Button>
+          <QualitySwitch setting={qualitySetting} disabled={!!pending} preview />
         </Space>
         <Typography.Text type="secondary">
           只更换会话号，保留国家和时长。动态 IP 可能重复或提前变化。检测会消耗代理流量。
         </Typography.Text>
-        {error && <Alert type="warning" title={error} />}
+        {error && <Alert type="error" title={error} showIcon />}
         {info && !pending && !error && (
           <>
             <Space wrap>
-              <Typography.Text strong>实测出口 {String(info.ip)}</Typography.Text>
-              <a
-                target="_blank"
-                rel="noreferrer"
-                href={'https://www.ip2location.com/' + encodeURIComponent(String(info.ip))}
-              >
-                查看 IP2Location 详情 ↗
+              <Typography.Text strong>实测出口 {info.ip}</Typography.Text>
+              <a target="_blank" rel="noreferrer" href={lookupURL(info.ip)}>
+                IP2Location ↗
               </a>
             </Space>
-            <Descriptions
-              size="small"
-              column={{ xs: 1, sm: 2 }}
-              items={Object.entries(fields)
-                .filter(([k]) => values[k] != null)
-                .map(([k, label]) => ({
-                  key: k,
-                  label,
-                  children:
-                    typeof values[k] === 'boolean' ? (values[k] ? '是' : '否') : String(values[k]),
-                }))}
-            />
-            <Typography.Text type="secondary">
-              {!info.country_code
-                ? '暂时无法获取位置详情。'
-                : info.fraud_score == null
-                  ? 'IP2Location 未提供风险分，未返回的项目不显示。'
-                  : '数据来自 IP2Location。'}
-            </Typography.Text>
+            {qualitySetting.enabled === false || info.quality_enabled === false ? (
+              <Typography.Text type="secondary">
+                {qualitySetting.enabled === false ? 'IP 质量查询已关闭' : '本次未查询 IP 质量'}
+              </Typography.Text>
+            ) : (
+              <>
+                <RoyalQuality
+                  ip={info.ip}
+                  country={country}
+                  quality={info.quality}
+                  serverOffset={serverOffset}
+                />
+                {info.quality ? (
+                  <Typography.Text type="secondary">
+                    {[info.country_name, info.city_name, info.as].filter(Boolean).join(' · ')}
+                  </Typography.Text>
+                ) : (
+                  <Descriptions
+                    size="small"
+                    column={{ xs: 1, sm: 2 }}
+                    items={Object.entries(fields)
+                      .filter(([k]) => values[k] != null)
+                      .map(([k, label]) => ({
+                        key: k,
+                        label,
+                        children:
+                          typeof values[k] === 'boolean'
+                            ? values[k]
+                              ? '是'
+                              : '否'
+                            : String(values[k]),
+                      }))}
+                  />
+                )}
+              </>
+            )}
           </>
         )}
       </Space>

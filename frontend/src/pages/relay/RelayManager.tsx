@@ -1,4 +1,7 @@
 import { randomSession, RoyalCountdown } from './Royal';
+import { clockOffset } from './useRoyalClock';
+import { RoyalQuality, lookupURL, type RoyalInfo } from './RoyalQuality';
+import QualitySwitch, { type QualitySetting } from './QualitySwitch';
 import { countryName } from './countries';
 import { CountryLabel } from './CountrySelect';
 import StudioNet, { type NodeEditor, type NodeInfo, health } from './StudioNet';
@@ -39,27 +42,26 @@ type Row = {
   protocol: string;
   enabled: boolean;
 };
+type Check = NodeInfo & { qualityFailed?: boolean };
 const endpoint = '/panel/api/xray/relay';
 const pollLimit = 20;
 const pollInterval = 4000;
 const names: Record<string, string> = { direct: '服务器直连', socks: 'SOCKS5', http: 'HTTP' };
 export default function RelayManager({
+  qualitySetting,
   server,
   setServer,
   onEntry,
 }: {
+  qualitySetting: QualitySetting;
   server: string;
   setServer: (v: string) => void;
   onEntry: (entry: string) => void;
 }) {
   const [royal, setRoyal] = useState<Row>();
   const [nextSession, setNextSession] = useState('');
-  const [probe, setProbe] = useState<{
-    ip: string;
-    country_name?: string;
-    city_name?: string;
-    as?: string;
-  }>();
+  const [probe, setProbe] = useState<RoyalInfo>();
+  const { sync: syncQuality } = qualitySetting;
   const [royalAction, setRoyalAction] = useState<'current' | 'change'>();
   const pendingRoyal = !!royalAction;
   const [royalError, setRoyalError] = useState('');
@@ -68,10 +70,23 @@ export default function RelayManager({
     setRoyalAction(next ? 'change' : 'current');
     setProbe(undefined);
     setRoyalError('');
+    if (!next) {
+      // The last passing report must not outlive a failed measurement of this session.
+      setChecks((current) => {
+        const previous = current.get(row.node_id);
+        return previous
+          ? new Map(current).set(row.node_id, {
+              ...previous,
+              quality: undefined,
+              qualityFailed: true,
+            })
+          : current;
+      });
+    }
     // Reconcile changed sessions even after an error, in case the backend rolled back.
     let refresh = !!next;
     try {
-      const res = await HttpUtil.post<NonNullable<typeof probe>>(
+      const res = await HttpUtil.post<RoyalInfo>(
         endpoint + '/iproyal/session',
         { node: row.node_id, current: row.royal_session, next },
         { silent: true },
@@ -81,15 +96,25 @@ export default function RelayManager({
         return;
       }
       refresh = true;
-      setProbe(res.obj);
+      const info = res.obj;
+      syncQuality(info.quality_enabled);
+      if (info.server_time) setServerOffset(clockOffset(info.server_time));
+      setProbe(info);
       // Show the measured address immediately while the panel reloads its persisted checks.
-      const ip = res.obj.ip;
+      const ip = info.ip;
       setChecks((current) => {
         const previous = current.get(row.node_id);
-        if (!previous || (!next && previous.exit_ip === ip)) return current;
-        return new Map(current).set(row.node_id, {
+        if (!previous) return current;
+        const measured = {
           ...previous,
           exit_ip: ip,
+          royal_session: next || row.royal_session,
+          quality: info.quality,
+          qualityFailed: info.quality_enabled !== false && !info.quality,
+        };
+        if (!next && previous.exit_ip === ip) return new Map(current).set(row.node_id, measured);
+        return new Map(current).set(row.node_id, {
+          ...measured,
           royal_expires_at: undefined,
           checked_at: '',
           Resolver: '',
@@ -122,7 +147,17 @@ export default function RelayManager({
     yaml?: string;
     http?: string;
   } | null>(null);
-  const [checks, setChecks] = useState<Map<string, NodeInfo>>(new Map());
+  const [checks, setChecks] = useState<Map<string, Check>>(new Map());
+  useEffect(() => {
+    if (qualitySetting.enabled === false) {
+      setChecks(
+        (current) =>
+          new Map(
+            [...current].map(([id, n]) => [id, { ...n, quality: undefined, qualityFailed: false }]),
+          ),
+      );
+    }
+  }, [qualitySetting.enabled]);
   const [serverOffset, setServerOffset] = useState(0);
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState('');
@@ -138,6 +173,7 @@ export default function RelayManager({
         Entry?: string;
         Running?: boolean;
         server_time?: number;
+        quality_enabled?: boolean;
       }>('/panel/api/xray/studio', ID ? { Action, ID } : { Action }, { silent: true });
       if (request !== sequence.current) return;
       setChecking(false);
@@ -146,9 +182,10 @@ export default function RelayManager({
         return;
       }
       setCheckError('');
+      syncQuality(res.obj.quality_enabled);
       if (res.obj.Entry) onEntry(res.obj.Entry);
       setRunning(res.obj.Running);
-      setServerOffset(res.obj.server_time ? res.obj.server_time - Date.now() : 0);
+      setServerOffset(clockOffset(res.obj.server_time));
       const nodes = new Map(res.obj.Nodes.map((n) => [n.node_id, n]));
       setChecks(nodes);
       // Only a matching runtime state confirms an enable/disable request.
@@ -167,7 +204,7 @@ export default function RelayManager({
           ),
       );
     },
-    [onEntry, setApplying],
+    [onEntry, setApplying, syncQuality],
   );
   function check(action: 'check' | 'all', id?: string) {
     setChecking(true);
@@ -276,11 +313,31 @@ export default function RelayManager({
       label: row.label,
     });
   }
+  function qualityIssue(row: Row, n?: Check) {
+    if (checkError || error) return '节点状态未确认，请刷新后重试。';
+    if (n?.qualityFailed) return '本次检测未获得质量报告。';
+    if (n?.quality && (n.royal_session !== row.royal_session || n.country !== row.country))
+      return '会话或出口国家已变化，请重新检测。';
+  }
+  const checked = royal && checks.get(royal.node_id);
+  const active = royal && rows.find((row) => row.node_id === royal.node_id);
+  const stale =
+    !active ||
+    active.royal_session !== royal?.royal_session ||
+    active.country !== royal?.country ||
+    (checked && checked.exit_ip !== probe?.ip);
   const search = query.trim().toLowerCase();
   return (
     <Card
       className="rl-manager"
-      title={'节点管理 · ' + rows.length}
+      title={
+        <Space wrap size={12}>
+          <span>节点管理 · {rows.length}</span>
+          {rows.some((row) => row.royal_session) && (
+            <QualitySwitch setting={qualitySetting} disabled={busy || checking || pendingRoyal} />
+          )}
+        </Space>
+      }
       extra={
         <Space wrap>
           <Button
@@ -420,11 +477,7 @@ export default function RelayManager({
                   <span className="rl-ip-line">
                     出口 IP
                     {n?.exit_ip ? (
-                      <a
-                        target="_blank"
-                        rel="noreferrer"
-                        href={'https://www.ip2location.com/' + encodeURIComponent(n.exit_ip)}
-                      >
+                      <a target="_blank" rel="noreferrer" href={lookupURL(n.exit_ip)}>
                         {n.exit_ip} ↗
                       </a>
                     ) : (
@@ -440,6 +493,20 @@ export default function RelayManager({
                       />
                     ) : null}
                   </span>
+                  {r.royal_session &&
+                    (qualitySetting.enabled === false ? (
+                      <Typography.Text type="secondary">IP 质量查询已关闭</Typography.Text>
+                    ) : (
+                      <RoyalQuality
+                        compact
+                        ip={n?.exit_ip ?? ''}
+                        country={r.country}
+                        quality={n?.quality}
+                        invalid={qualityIssue(r, n)}
+                        serverOffset={serverOffset}
+                        sessionExpiry={n?.royal_expires_at}
+                      />
+                    ))}
                   <Typography.Text type="secondary">
                     实测 DNS 地区　
                     {region ? countryName(region) : n?.checked_at ? '未知' : '未检测'}
@@ -538,7 +605,7 @@ export default function RelayManager({
                 {r.royal_session && (
                   <Button
                     className="rl-change-ip"
-                    disabled={busy || checking || pendingRoyal}
+                    disabled={busy || checking || pendingRoyal || qualitySetting.busy}
                     onClick={() => {
                       setRoyal(r);
                       setProbe(undefined);
@@ -614,25 +681,37 @@ export default function RelayManager({
           <Typography.Text type="secondary">
             检测当前 IP 不会更换会话。检查整条线路和 DNS 请点列表中的「检测」。
           </Typography.Text>
-          {probe && (
-            <Alert
-              type="success"
-              showIcon
-              title={
-                <a
-                  target="_blank"
-                  rel="noreferrer"
-                  href={'https://www.ip2location.com/' + encodeURIComponent(probe.ip)}
-                >
-                  实测出口 {probe.ip} · IP2Location ↗
-                </a>
-              }
-              description={[probe.country_name, probe.city_name, probe.as]
-                .filter(Boolean)
-                .join(' · ')}
-            />
+          {probe && royal && (
+            <Space orientation="vertical" size={4}>
+              <a target="_blank" rel="noreferrer" href={lookupURL(probe.ip)}>
+                实测出口 {probe.ip} · IP2Location ↗
+              </a>
+              {qualitySetting.enabled === false || probe.quality_enabled === false ? (
+                <Typography.Text type="secondary">IP 质量查询已关闭</Typography.Text>
+              ) : (
+                <>
+                  <RoyalQuality
+                    ip={probe.ip}
+                    country={royal.country}
+                    quality={checked ? checked.quality : probe.quality}
+                    invalid={
+                      stale
+                        ? '当前会话或出口已变化，请刷新后重新检测。'
+                        : qualityIssue(royal, checked)
+                    }
+                    serverOffset={serverOffset}
+                    sessionExpiry={checked?.royal_expires_at}
+                  />
+                  {!stale && (
+                    <Typography.Text type="secondary">
+                      {[probe.country_name, probe.city_name, probe.as].filter(Boolean).join(' · ')}
+                    </Typography.Text>
+                  )}
+                </>
+              )}
+            </Space>
           )}
-          {royalError && <Alert type="error" title={royalError} />}
+          {royalError && <Alert type="error" showIcon title={royalError} />}
           <div>
             <label htmlFor="royal-next">新会话号（8 位英文字母或数字）</label>
             <Space.Compact style={{ width: '100%', marginTop: 8 }}>

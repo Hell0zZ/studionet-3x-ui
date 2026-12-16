@@ -1,4 +1,5 @@
 import { countries } from './countries';
+import type { IPQuality } from './RoyalQuality';
 import CountrySelect, { CountryLabel } from './CountrySelect';
 import { publicEntry, subscriptionURL } from './address';
 import { useState, useImperativeHandle, type Ref } from 'react';
@@ -25,6 +26,8 @@ export type NodeInfo = {
   paused_at?: string;
   country: string;
   exit_ip: string;
+  royal_session?: string;
+  quality?: IPQuality;
   royal_minutes?: number;
   royal_expires_at?: number;
   checked_at: string;

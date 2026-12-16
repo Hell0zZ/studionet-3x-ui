@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/ipquality"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -65,20 +66,21 @@ func (a RoyalAction) read(tx *gorm.DB, owner int) (model.StudioBinding, string, 
 	if r.providerSession(p.Lines[b.Node]) != a.Current {
 		return fail()
 	}
+	r.Country = p.Lines[b.Node].Country
 	return b, s.Value, r, nil
 }
 
 // A quick proxy lookup only measures the exit. It does not verify DNS
 // and must never clear a suspension. Invalidating the previous observation
 // also prevents an in-flight check for the old IP from overwriting the new IP.
-func (a RoyalAction) saveExit(owner int, expected model.StudioBinding, ip string, started int64) error {
+func (a RoyalAction) saveExit(owner int, expected model.StudioBinding, ip string, started int64, report *ipquality.Report) error {
 	studioLock.Lock()
 	defer studioLock.Unlock()
 	return studioDB().Transaction(func(tx *gorm.DB) error {
 		if a.Next != "" {
 			a.Current = a.Next
 		}
-		current, _, _, err := a.read(tx, owner)
+		current, _, req, err := a.read(tx, owner)
 		if err != nil || current != expected {
 			return errRoyal
 		}
@@ -90,6 +92,18 @@ func (a RoyalAction) saveExit(owner int, expected model.StudioBinding, ip string
 		if l == nil || l.ID != a.Node {
 			return errRoyal
 		}
+		if a.Next == "" && l.QualityProbeAt > started {
+			return errRoyal
+		}
+		l.QualityProbeAt = started
+		if ip == "" {
+			// A failed current-IP test invalidates a previous green result,
+			// but it is not a DNS check or a new exit measurement.
+			if !p.QualityDisabled && l.LastExit != "" && l.LastExitHash == current.OutboundHash {
+				l.Quality = ipquality.Unavailable(l.LastExit, l.Country, "本次出口测量失败，上次 IP 未复核", time.Now().UTC())
+			}
+			return saveProfile(tx, owner, p)
+		}
 		changed := a.Next != "" || l.LastExit != ip || (l.LastExitHash != "" && l.LastExitHash != current.OutboundHash)
 		l.recordExit(ip, current.OutboundHash, started)
 		if a.Next != "" {
@@ -97,6 +111,13 @@ func (a RoyalAction) saveExit(owner int, expected model.StudioBinding, ip string
 		}
 		if changed {
 			l.invalidateProbe()
+		}
+		l.Quality = nil
+		if !p.QualityDisabled && report != nil && report.IP == ip && report.ExpectedCountry == l.Country {
+			if mins := req.royalMinutes(); mins > 0 {
+				report.Until(l.RoyalStartedAt + int64(mins)*time.Minute.Milliseconds())
+			}
+			l.Quality = report
 		}
 		if saveProfile(tx, owner, p) != nil {
 			return errors.New("出口 IP 保存失败，请刷新后重试")
@@ -107,6 +128,13 @@ func (a RoyalAction) saveExit(owner int, expected model.StudioBinding, ip string
 
 // Probe outside the write transaction. Compare the binding and session again before committing.
 func (a RoyalAction) Run(owner int, probe func(RelayRequest) (string, error), apply func() error) error {
+	return a.RunWithQuality(owner, func(r RelayRequest) (string, *ipquality.Report, error) {
+		ip, e := probe(r)
+		return ip, nil, e
+	}, apply)
+}
+
+func (a RoyalAction) RunWithQuality(owner int, probe func(RelayRequest) (string, *ipquality.Report, error), apply func() error) error {
 	b, _, r, e := a.read(studioDB(), owner)
 	if e != nil {
 		return e
@@ -118,18 +146,23 @@ func (a RoyalAction) Run(owner int, probe func(RelayRequest) (string, error), ap
 		r.Password = strings.Replace(r.Password, "_session-"+a.Current, "_session-"+a.Next, 1)
 	}
 	started := time.Now().UnixMilli()
-	ip, e := probe(r)
-	if e != nil {
-		return e
-	}
+	ip, report, e := probe(r)
 	addr, err := netip.ParseAddr(ip)
-	if err != nil || !addr.Is4() || !addr.IsGlobalUnicast() || addr.IsPrivate() {
-		return errors.New("无效的出口 IP")
+	if e == nil && (err != nil || !addr.Is4() || !addr.IsGlobalUnicast() || addr.IsPrivate()) {
+		e = errors.New("无效的出口 IP")
 	}
 	relayMutex.Lock()
 	defer relayMutex.Unlock()
+	if e != nil {
+		if a.Next == "" {
+			if saveErr := a.saveExit(owner, b, "", started, nil); saveErr != nil {
+				return saveErr
+			}
+		}
+		return e
+	}
 	if a.Next == "" {
-		return a.saveExit(owner, b, ip, started)
+		return a.saveExit(owner, b, ip, started, report)
 	}
 	const key = "xrayTemplateConfig"
 	var before, after string
@@ -202,7 +235,7 @@ func (a RoyalAction) Run(owner int, probe func(RelayRequest) (string, error), ap
 	if apply() == nil {
 		updated := b
 		updated.OutboundHash = hash
-		if e = a.saveExit(owner, updated, ip, started); e == nil {
+		if e = a.saveExit(owner, updated, ip, started, report); e == nil {
 			return nil
 		}
 	}

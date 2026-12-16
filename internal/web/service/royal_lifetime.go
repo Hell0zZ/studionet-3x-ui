@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/ipquality"
 )
 
 var royalLifetime = regexp.MustCompile(`_lifetime-([1-9]|[1-5][0-9])m(_|$)`)
@@ -41,6 +43,9 @@ func (l *StudioLine) royalStart(ip, hash string) int64 {
 }
 
 func (l *StudioLine) recordExit(ip, hash string, started int64) {
+	if l.LastExit != ip || l.LastExitHash != hash {
+		l.Quality = nil
+	}
 	start := l.royalStart(ip, hash)
 	if hash != "" && start == 0 {
 		start = started
@@ -52,6 +57,9 @@ func (l *StudioLine) recordExit(ip, hash string, started int64) {
 // Testing a candidate on the create form already uses the session. Bridge
 // the short gap until save without storing credentials or trusting client time.
 type royalPreview struct {
+	owner          int
+	quality        *ipquality.Report
+	measured       int64
 	ip             string
 	start, expires int64
 }
@@ -66,9 +74,17 @@ func (r RelayRequest) previewKey(owner int) string {
 }
 
 func (r RelayRequest) RememberRoyalPreview(owner int, ip string, at time.Time) {
+	r.RememberRoyalQuality(owner, ip, at, nil)
+}
+
+func (r RelayRequest) RememberRoyalQuality(owner int, ip string, at time.Time, report *ipquality.Report) {
 	minutes := r.royalMinutes()
-	if minutes == 0 || owner <= 0 || ip == "" {
+	if owner <= 0 || ip == "" || r.RoyalSession() == "" {
 		return
+	}
+	if minutes == 0 {
+		// Bound the transfer window even if the vendor supplied no lifetime.
+		minutes = 10
 	}
 	key := r.previewKey(owner)
 	start := at.UnixMilli()
@@ -80,7 +96,7 @@ func (r RelayRequest) RememberRoyalPreview(owner int, ip string, at time.Time) {
 		}
 	}
 	prev, ok := royalPreviews.byKey[key]
-	if ok && (prev.ip == ip || prev.start > start) {
+	if ok && prev.measured > start {
 		return
 	}
 	if !ok && len(royalPreviews.byKey) >= 256 {
@@ -89,7 +105,15 @@ func (r RelayRequest) RememberRoyalPreview(owner int, ip string, at time.Time) {
 			break
 		}
 	}
-	royalPreviews.byKey[key] = royalPreview{ip, start, at.Add(time.Duration(minutes) * time.Minute).UnixMilli()}
+	v := royalPreview{owner: owner, ip: ip, start: start, measured: start, expires: at.Add(time.Duration(minutes) * time.Minute).UnixMilli()}
+	if ok && prev.ip == ip {
+		v.start, v.expires = prev.start, prev.expires
+	}
+	if report != nil && report.IP == ip && report.ExpectedCountry == r.Country {
+		report.Until(v.expires)
+		v.quality = report
+	}
+	royalPreviews.byKey[key] = v
 }
 
 func (r RelayRequest) royalPreview(owner int) (royalPreview, bool) {

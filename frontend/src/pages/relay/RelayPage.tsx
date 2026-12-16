@@ -37,6 +37,7 @@ import {
   theme,
 } from 'antd';
 import Royal from './Royal';
+import { useQualitySetting } from './QualitySwitch';
 import { countries } from './countries';
 import CountrySelect from './CountrySelect';
 import { HttpUtil } from '@/utils';
@@ -78,6 +79,7 @@ export function RelayContent() {
   const [manage, setManage] = useState(false);
   const [form] = Form.useForm();
   const [testing, setTesting] = useState(false);
+  const qualitySetting = useQualitySetting();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<Result | null>(null);
@@ -227,7 +229,14 @@ export function RelayContent() {
           )}
         </Space>
       </div>
-      {manage && <RelayManager server={server} setServer={setServer} onEntry={setEntry} />}
+      {manage && (
+        <RelayManager
+          qualitySetting={qualitySetting}
+          server={server}
+          setServer={setServer}
+          onEntry={setEntry}
+        />
+      )}
       <div className="rl-grid" style={manage ? { display: 'none' } : undefined}>
         <Card
           title={
@@ -415,7 +424,9 @@ export function RelayContent() {
                     />
                   </Form.Item>
                 </div>
-                {provider !== 'generic' && <Royal lock={setTesting} />}
+                {provider !== 'generic' && (
+                  <Royal lock={setTesting} qualitySetting={qualitySetting} />
+                )}
               </>
             )}
             {direct && (
