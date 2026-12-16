@@ -57,6 +57,32 @@ export function shareNode(node: RelayNode, address: string) {
     },
     udp: false,
   };
+  return { link, yaml: clashFile(label, proxy) };
+}
+
+export function shareSS(label: string, address: string, port: number, password: string) {
+  const addr = shareHost(address);
+  if (!addr || !port || !password) return null;
+  const cipher = 'aes-128-gcm';
+  const auth = btoa(cipher + ':' + password)
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replace(/=+$/, '');
+  return {
+    link: 'ss://' + auth + '@' + addr.host + ':' + port + '#' + encodeURIComponent(label),
+    yaml: clashFile(label, {
+      name: label,
+      type: 'ss',
+      server: addr.server,
+      port,
+      cipher,
+      password,
+      udp: false,
+    }),
+  };
+}
+
+function clashFile(label: string, proxy: object) {
   const group = label === 'PROXY' ? 'RELAY' : 'PROXY';
   const yaml = [
     'proxies:',
@@ -67,7 +93,7 @@ export function shareNode(node: RelayNode, address: string) {
     '  - MATCH,' + group,
     '',
   ].join('\n');
-  return { link, yaml };
+  return yaml;
 }
 
 export function mixedLink(

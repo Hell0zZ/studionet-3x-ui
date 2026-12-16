@@ -135,3 +135,17 @@ it('preserves the HTTPS subscription origin, port and base path, and blocks loca
   ])
     expect(subscriptionURL(host, '/')).toBe('');
 });
+
+import { shareSS } from '../pages/relay/share';
+it('exports an independent SIP002 link and TCP-only Clash profile', () => {
+  const result = shareSS('马来 #1', '::1', 30001, 'demo')!;
+  expect(result.link).toBe(
+    'ss://' +
+      btoa('aes-128-gcm:demo').replace(/=+$/, '') +
+      '@[::1]:30001#' +
+      encodeURIComponent('马来 #1'),
+  );
+  expect(result.yaml).toContain('"type":"ss"');
+  expect(result.yaml).toContain('"udp":false');
+  expect(shareSS('a', 'invalid/test', 1, 'demo')).toBeNull();
+});

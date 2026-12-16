@@ -519,6 +519,9 @@ func marshalProcessConfig(cfg *Config) ([]byte, error) {
 		}
 		in.Listen, _ = json.Marshal(in.StudioSocket)
 	}
+	if err := attachLegacySS(&copyCfg); err != nil {
+		return nil, err
+	}
 	return json.MarshalIndent(copyCfg, "", "  ")
 }
 

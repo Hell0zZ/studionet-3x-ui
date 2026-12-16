@@ -19,6 +19,7 @@ import (
 // every stream for one node without restarting any unrelated worker.
 type studioGate struct {
 	listener         net.Listener
+	legacy           net.Listener
 	socket           string
 	mu               sync.Mutex
 	blocked, retired bool
@@ -52,8 +53,11 @@ func (g *studioGate) release(c net.Conn) {
 	c.Close()
 }
 func (g *studioGate) serve() {
+	g.serveAt(g.listener, g.socket)
+}
+func (g *studioGate) serveAt(listener net.Listener, socket string) {
 	for {
-		c, e := g.listener.Accept()
+		c, e := listener.Accept()
 		if e != nil {
 			return
 		}
@@ -63,7 +67,7 @@ func (g *studioGate) serve() {
 		}
 		go func() {
 			defer g.release(c)
-			peer, e := net.DialTimeout("unix", g.socket, 3*time.Second)
+			peer, e := net.DialTimeout("unix", socket, 3*time.Second)
 			if e != nil {
 				return
 			}
@@ -96,6 +100,9 @@ func closeStudioGates() {
 func clearStudioGates() {
 	for id, g := range gates {
 		g.listener.Close()
+		if g.legacy != nil {
+			g.legacy.Close()
+		}
 		g.mu.Lock()
 		g.retired = true
 		g.mu.Unlock()
@@ -153,6 +160,14 @@ func prepareStudioGates(cfg *xray.Config) (err error) {
 		g := &studioGate{listener: l, socket: in.StudioSocket, blocked: line.PausedAt != "" || line.ResolverCountry == "CN", active: map[net.Conn]bool{}}
 		gates[in.StudioID] = g
 		go g.serve()
+		in.StudioSSPassword = ""
+		if ss := p.Legacy[in.StudioID]; ss.Port > 0 && ss.Password != "" {
+			if extra, e := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(ss.Port))); e == nil {
+				g.legacy = extra
+				in.StudioSSPassword = ss.Password
+				go g.serveAt(extra, g.socket+"-ss")
+			}
+		}
 	}
 	return nil
 }

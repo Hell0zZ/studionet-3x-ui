@@ -73,6 +73,7 @@ func (p *profile) newLink(g *model.StudioGrant) string {
 }
 
 type profile struct {
+	Legacy   map[string]LegacyAccess `json:",omitempty"`
 	LinkKey  string
 	Nonces   map[string]string
 	Entry    string
@@ -505,6 +506,7 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 						return errStudio
 					}
 					delete(p.Lines, n.key)
+					delete(p.Legacy, n.key)
 				}
 				if r.Action == "line" {
 					if r.Name != "" && r.Name != n.remark {

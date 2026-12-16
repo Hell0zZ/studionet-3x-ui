@@ -24,6 +24,7 @@ import {
   QrcodeOutlined,
 } from '@ant-design/icons';
 import { HttpUtil } from '@/utils';
+import LegacyShare from './LegacyShare';
 import CopyLink from './CopyLink';
 import { mixedLink, shareNode, type RelayNode } from './share';
 
@@ -98,6 +99,8 @@ export default function RelayManager({
   const [selected, setSelected] = useState<{
     label: string;
     copyOnly: boolean;
+    node?: string;
+    address: string;
     link: string;
     yaml?: string;
     http?: string;
@@ -247,7 +250,13 @@ export default function RelayManager({
       setError('请检查服务器公网地址或节点凭据');
       return;
     }
-    setSelected({ ...info, label: row.label, copyOnly: copy });
+    setSelected({
+      ...info,
+      address: server,
+      node: data.uuid ? row.node_id : undefined,
+      label: row.label,
+      copyOnly: copy,
+    });
   }
   return (
     <Card
@@ -648,6 +657,9 @@ export default function RelayManager({
               >
                 下载 Clash YAML
               </Button>
+            )}
+            {selected.node && (
+              <LegacyShare node={selected.node} label={selected.label} address={selected.address} />
             )}
             <Typography.Text type="secondary">二维码和链接包含连接凭据，请勿公开。</Typography.Text>
           </Space>

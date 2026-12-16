@@ -1830,6 +1830,7 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 		for _, old := range oldCfg.InboundConfigs {
 			if old.StudioID == in.StudioID && old.Tag == in.Tag {
 				in.StudioSocket = old.StudioSocket
+				in.StudioSSPassword = old.StudioSSPassword
 				break
 			}
 		}
