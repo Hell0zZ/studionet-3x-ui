@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/mhsanaei/3x-ui/v3/internal/netclass"
 	"net"
 	"reflect"
 	"regexp"
@@ -100,7 +99,6 @@ type studioRow struct {
 	Connection  map[string]any `json:"connection,omitempty"`
 }
 type studioItem struct {
-	Network *netclass.Result `json:"network,omitempty"`
 	studioRow
 	InboundID                                    int
 	Failure, Resolver, ResolverCountry, Evidence string
@@ -329,10 +327,6 @@ func (p profile) studioItems(db *gorm.DB, rows []model.Inbound, running bool) ([
 				n.Checked = l.Checked
 				if net.ParseIP(l.IP) != nil {
 					n.IP = l.IP
-					if kind == "residential" {
-						network := netclass.Lookup(l.IP, nil)
-						n.Network = &network
-					}
 				}
 				if net.ParseIP(l.Resolver) != nil {
 					n.Resolver = l.Resolver

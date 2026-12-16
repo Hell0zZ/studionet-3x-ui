@@ -1,4 +1,3 @@
-import { NetworkLabel, type NetworkInfo } from './NetworkLabel';
 import { randomSession } from './Royal';
 import { countryName } from './countries';
 import StudioNet, { type NodeEditor, type NodeInfo, health } from './StudioNet';
@@ -57,15 +56,13 @@ export default function RelayManager({
   const [nextSession, setNextSession] = useState('');
   const [probe, setProbe] = useState<{
     ip: string;
-    network?: NetworkInfo;
-    candidate?: string;
     country_name?: string;
     city_name?: string;
     as?: string;
   }>();
   const [pendingRoyal, setPendingRoyal] = useState(false);
   const [royalError, setRoyalError] = useState('');
-  async function runRoyal(row: Row, next = '', expected = '') {
+  async function runRoyal(row: Row, next = '') {
     if (pendingRoyal) return;
     setRoyal(row);
     setPendingRoyal(true);
@@ -74,20 +71,15 @@ export default function RelayManager({
     try {
       const res = await HttpUtil.post<NonNullable<typeof probe>>(
         endpoint + '/iproyal/session',
-        {
-          node: row.node_id,
-          current: row.royal_session,
-          next,
-          ...(next ? (expected ? { expected_ip: expected } : { preview: true }) : {}),
-        },
+        { node: row.node_id, current: row.royal_session, next },
         { silent: true },
       );
       if (!res.success || !res.obj?.ip) {
         setRoyalError(res.msg || '检测失败，请刷新后检查节点。');
         return;
       }
-      setProbe({ ...res.obj, candidate: expected ? '' : next });
-      if (expected) {
+      setProbe(res.obj);
+      if (next) {
         setRoyal({ ...row, royal_session: next });
         setNextSession('');
       }
@@ -95,7 +87,7 @@ export default function RelayManager({
       setRoyalError('请求中断，请刷新后确认当前会话。');
     } finally {
       setPendingRoyal(false);
-      if (expected) await load();
+      if (next) await load();
     }
   }
   const editor = useRef<NodeEditor>(null);
@@ -405,8 +397,6 @@ export default function RelayManager({
                       '—'
                     )}
                   </span>
-                  {n?.exit_ip && n.network && <NetworkLabel network={n.network} compact />}
-
                   <Typography.Text type="secondary">
                     实测 DNS 地区　
                     {region ? countryName(region) : n?.checked_at ? '未知' : '未检测'}
@@ -565,8 +555,7 @@ export default function RelayManager({
         ]}
       />
       <Typography.Text type="secondary">
-        网络类型按上次检测的 IP 标注（OpenASN
-        2026-07），动态出口可能变化。首次启用或配置变化后检测一次。检测到中国大陆 DNS
+        分享地址请填写中转服务器公网 IP 或域名。首次启用或配置变化后检测一次。检测到中国大陆 DNS
         会立即暂停该节点，其他地区不符仅提醒。住宅代理故障时不会切换到直连。
       </Typography.Text>
       <Modal
@@ -593,11 +582,10 @@ export default function RelayManager({
             </Button>
           </Space>
           {probe && (
-            <>
-              <Space wrap>
-                <Typography.Text strong>
-                  {probe.candidate ? '候选 IP（尚未保存）' : '当前 IP'}
-                </Typography.Text>
+            <Alert
+              type="success"
+              showIcon
+              title={
                 <a
                   target="_blank"
                   rel="noreferrer"
@@ -605,12 +593,11 @@ export default function RelayManager({
                 >
                   实测出口 {probe.ip} · IP2Location ↗
                 </a>
-              </Space>
-              <NetworkLabel network={probe.network} />
-              <Typography.Text type="secondary">
-                {[probe.country_name, probe.city_name, probe.as].filter(Boolean).join(' · ')}
-              </Typography.Text>
-            </>
+              }
+              description={[probe.country_name, probe.city_name, probe.as]
+                .filter(Boolean)
+                .join(' · ')}
+            />
           )}
           {royalError && <Alert type="error" title={royalError} />}
           <div>
@@ -622,66 +609,31 @@ export default function RelayManager({
                 placeholder="手动输入或随机生成"
                 value={nextSession}
                 disabled={pendingRoyal}
-                onChange={(e) => {
-                  setNextSession(e.target.value.trim());
-                  if (probe?.candidate) setProbe(undefined);
-                  setRoyalError('');
-                }}
+                onChange={(e) => setNextSession(e.target.value.trim())}
               />
-              <Button
-                disabled={pendingRoyal}
-                onClick={() => {
-                  setNextSession(randomSession());
-                  if (probe?.candidate) setProbe(undefined);
-                  setRoyalError('');
-                }}
-              >
+              <Button disabled={pendingRoyal} onClick={() => setNextSession(randomSession())}>
                 随机生成
               </Button>
             </Space.Compact>
           </div>
           <Typography.Text type="secondary">
-            检测不影响当前节点。确认后会复测，IP 变化或未通过初筛时保留原会话。保存会重启
-            Xray，连接短暂中断。
+            先检测新出口，成功后保存。仅更换会话号，IP 可能重复。应用时 Xray
+            会重启，其他节点也会短暂断开。
           </Typography.Text>
-          <Space wrap>
-            <Button
-              disabled={pendingRoyal}
-              onClick={() => {
-                const next = randomSession();
-                setNextSession(next);
-                if (royal) void runRoyal(royal, next);
-              }}
-            >
-              换一个 IP 并检测
-            </Button>
-            {probe?.candidate && probe.candidate === nextSession ? (
-              <Button
-                type="primary"
-                disabled={pendingRoyal || probe.network?.kind !== 'isp'}
-                onClick={() => {
-                  if (royal) void runRoyal(royal, nextSession, probe.ip);
-                }}
-              >
-                确认使用此 IP
-              </Button>
-            ) : (
-              <Button
-                type="primary"
-                loading={pendingRoyal && !!nextSession}
-                disabled={
-                  pendingRoyal ||
-                  !/^[a-zA-Z0-9]{8}$/.test(nextSession) ||
-                  nextSession === royal?.royal_session
-                }
-                onClick={() => {
-                  if (royal) void runRoyal(royal, nextSession);
-                }}
-              >
-                检测新会话
-              </Button>
-            )}
-          </Space>
+          <Button
+            type="primary"
+            loading={pendingRoyal && !!nextSession}
+            disabled={
+              pendingRoyal ||
+              !/^[a-zA-Z0-9]{8}$/.test(nextSession) ||
+              nextSession === royal?.royal_session
+            }
+            onClick={() => {
+              if (royal) void runRoyal(royal, nextSession);
+            }}
+          >
+            检测并保存新会话
+          </Button>
         </Space>
       </Modal>
       <Modal

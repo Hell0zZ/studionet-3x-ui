@@ -38,12 +38,6 @@ func TestRoyalStored(t *testing.T) {
 		return nil
 	}
 	apply := func() error { return nil }
-	preview := a
-	preview.Preview = true
-	if e := preview.Run(1, ok, func() error { t.Fatal("preview applied"); return nil }); e != nil || rows()[0] != old {
-		t.Fatal("preview changed node")
-	}
-	count = 0
 	fail := errors.New("offline")
 	if a.Run(2, ok, apply) == nil || count != 0 {
 		t.Fatal("foreign access")

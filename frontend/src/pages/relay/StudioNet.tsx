@@ -13,9 +13,7 @@ import { HttpUtil } from '@/utils';
 import { copyLink } from './CopyLink';
 
 type DNS = { provider: string; strict: boolean };
-import type { NetworkInfo } from './NetworkLabel';
 export type NodeInfo = {
-  network?: NetworkInfo;
   node_id: string;
   type: string;
   name: string;

@@ -35,11 +35,9 @@ func (r RelayRequest) providerSession(l *StudioLine) string {
 }
 
 type RoyalAction struct {
-	Preview    bool   `form:"preview"`
-	ExpectedIP string `form:"expected_ip"`
-	Node       string `form:"node"`
-	Current    string `form:"current"`
-	Next       string `form:"next"`
+	Node    string `form:"node"`
+	Current string `form:"current"`
+	Next    string `form:"next"`
 }
 
 func (a RoyalAction) read(tx *gorm.DB, owner int) (model.StudioBinding, string, RelayRequest, error) {
@@ -75,12 +73,12 @@ func (a RoyalAction) Run(owner int, probe func(RelayRequest) error, apply func()
 		return e
 	}
 	if a.Next != "" {
-		if !royalID.MatchString(a.Next) || a.Next == a.Current || (!a.Preview && apply == nil) {
+		if !royalID.MatchString(a.Next) || a.Next == a.Current || apply == nil {
 			return errRoyal
 		}
 		r.Password = strings.Replace(r.Password, "_session-"+a.Current, "_session-"+a.Next, 1)
 	}
-	if e = probe(r); e != nil || a.Next == "" || a.Preview {
+	if e = probe(r); e != nil || a.Next == "" {
 		return e
 	}
 	relayMutex.Lock()

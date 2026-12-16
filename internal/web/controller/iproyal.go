@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/mhsanaei/3x-ui/v3/internal/netclass"
 	"io"
 	"net/http"
 	"net/netip"
@@ -74,21 +73,12 @@ func (a *XraySettingController) savedRoyal(c *gin.Context) {
 		jsonObj(c, nil, errors.New("无效请求"))
 		return
 	}
-	if action.Next != "" && !action.Preview && action.ExpectedIP == "" {
-		jsonObj(c, nil, errors.New("请先检测新 IP，再确认保存"))
-		return
-	}
 	var info map[string]any
 	err := action.Run(user.Id, func(r service.RelayRequest) error {
 		var e error
 		info, e = royalLookup(c.Request.Context(), r)
-		if e == nil && action.Next != "" && !action.Preview {
-			if err := confirmRoyalIP(info, action.ExpectedIP); err != nil {
-				return err
-			}
-			if service.StudioBackup() != nil {
-				return errors.New("无法备份，未更换会话")
-			}
+		if e == nil && action.Next != "" && service.StudioBackup() != nil {
+			return errors.New("无法备份，未更换会话")
 		}
 		return e
 	}, a.relayApply())
@@ -124,17 +114,5 @@ func royalLookup(parent context.Context, r service.RelayRequest) (map[string]any
 		info = map[string]any{"ip": ip.String()}
 	}
 	delete(info, "message")
-	info["network"] = netclass.Lookup(ip.String(), info)
 	return info, nil
-}
-
-func confirmRoyalIP(info map[string]any, expected string) error {
-	if expected == "" || info["ip"] != expected {
-		return errors.New("出口 IP 已变化，请重新检测后再保存")
-	}
-	result, ok := info["network"].(netclass.Result)
-	if !ok || result.Kind != "isp" {
-		return errors.New("新 IP 未通过住宅网络初筛，原会话已保留")
-	}
-	return nil
 }

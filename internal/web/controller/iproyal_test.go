@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"github.com/mhsanaei/3x-ui/v3/internal/netclass"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"testing"
 )
@@ -26,21 +25,6 @@ func TestRoyalProxy(t *testing.T) {
 		bad(&x)
 		if royalProxy(x) != nil {
 			t.Fatal("unsafe input")
-		}
-	}
-}
-
-func TestRoyalConfirmIP(t *testing.T) {
-	for _, c := range []struct {
-		ip, expected string
-		pass         bool
-	}{
-		{"195.86.194.71", "195.86.194.71", false}, {"61.6.46.233", "61.6.46.234", false},
-		{"192.0.2.1", "192.0.2.1", false}, {"61.6.46.233", "61.6.46.233", true},
-	} {
-		info := map[string]any{"ip": c.ip, "network": netclass.Lookup(c.ip, nil)}
-		if (confirmRoyalIP(info, c.expected) == nil) != c.pass {
-			t.Fatal(c.ip)
 		}
 	}
 }

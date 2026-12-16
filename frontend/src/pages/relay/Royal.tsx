@@ -1,9 +1,8 @@
-import { NetworkLabel, type NetworkInfo } from './NetworkLabel';
 import { Alert, Button, Form, Space, Descriptions, Typography } from 'antd';
 import { useState, useEffect, useRef } from 'react';
 import { HttpUtil } from '@/utils';
 
-type Info = Record<string, unknown> & { network?: NetworkInfo };
+type Info = Record<string, unknown>;
 const fields: Record<string, string> = {
   country_name: '国家',
   region_name: '地区',
@@ -143,7 +142,6 @@ export default function Royal({ lock }: { lock: (v: boolean) => void }) {
                 查看 IP2Location 详情 ↗
               </a>
             </Space>
-            <NetworkLabel network={info.network} />
             <Descriptions
               size="small"
               column={{ xs: 1, sm: 2 }}
