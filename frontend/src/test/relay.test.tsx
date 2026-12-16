@@ -649,21 +649,37 @@ it('only offers switching for saved IPRoyal nodes and links the measured address
     .spyOn(HttpUtil, 'post')
     .mockImplementation(
       async (path) =>
-        new Msg(true, '', path.endsWith('/session') ? { ip: '192.0.2.5' } : { Nodes: [] }),
+        new Msg(
+          true,
+          '',
+          path.endsWith('/session')
+            ? { ip: '192.0.2.5', network: { kind: 'isp', asn: 9930, reason: 'ISP' } }
+            : { Nodes: [] },
+        ),
     );
   renderWithProviders(<RelayPage />);
   fireEvent.click(screen.getByText('节点管理'));
   fireEvent.click(await screen.findByText('换会话'));
   const field = screen.getByLabelText(/新会话号/);
   fireEvent.change(field, { target: { value: 'New12345' } });
-  fireEvent.click(screen.getByText('检测并保存新会话'));
+  fireEvent.click(screen.getByText('检测新会话'));
   expect((await screen.findByText(/实测出口 192/)).closest('a')?.href).toBe(
     'https://www.ip2location.com/192.0.2.5',
   );
   expect(post).toHaveBeenCalledWith(
     '/panel/api/xray/relay/iproyal/session',
-    { node: 'node-a', current: 'A1234567', next: 'New12345' },
+    { node: 'node-a', current: 'A1234567', next: 'New12345', preview: true },
     { silent: true },
+  );
+  expect(screen.getByText(/初筛通过 · ISP/)).toBeTruthy();
+  expect(get).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText('确认使用此 IP'));
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/panel/api/xray/relay/iproyal/session',
+      { node: 'node-a', current: 'A1234567', next: 'New12345', expected_ip: '192.0.2.5' },
+      { silent: true },
+    ),
   );
   post.mockRestore();
   get.mockRestore();
