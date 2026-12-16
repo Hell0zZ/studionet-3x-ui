@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	randv2 "math/rand/v2"
 	"net"
 	"regexp"
 	"slices"
@@ -50,10 +49,13 @@ type RelayResult struct {
 }
 
 var relayMutex sync.Mutex
+
+const defaultRelaySNI = "www.apple.com"
+
 var relaySNIs = [...]string{
+	defaultRelaySNI,
 	"www.intel.com",
 	"www.adobe.com",
-	"www.apple.com",
 	"www.python.org",
 	"www.kernel.org",
 	"www.mozilla.org",
@@ -205,7 +207,7 @@ func (r RelayRequest) Create(userID int, apply func() error) (*RelayResult, erro
 	result.ShortID = hex.EncodeToString(sid[:])
 	result.PublicKey = base64.RawURLEncoding.EncodeToString(realityKey.PublicKey().Bytes())
 	result.UUID = uuid.NewString()
-	result.SNI = relaySNIs[randv2.IntN(len(relaySNIs))]
+	result.SNI = defaultRelaySNI
 	client := model.Client{ID: result.UUID, Flow: "xtls-rprx-vision", Email: "relay-" + rand.Text()[:12], Enable: true, SubID: rand.Text()}
 	settings, _ := json.Marshal(map[string]any{"clients": []model.Client{client}, "decryption": "none", "encryption": "none"})
 	reality := map[string]any{"target": result.SNI + ":443", "serverNames": []string{result.SNI}, "privateKey": base64.RawURLEncoding.EncodeToString(realityKey.Bytes()), "shortIds": []string{result.ShortID}, "settings": map[string]string{"publicKey": result.PublicKey, "fingerprint": "chrome", "serverName": result.SNI, "spiderX": "/"}}

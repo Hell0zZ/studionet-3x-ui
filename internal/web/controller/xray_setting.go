@@ -55,6 +55,7 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g.POST("/update", a.updateSetting)
 	g.POST("/studio", studioAdmin)
 	g.POST("/relay", a.createRelay)
+	g.POST("/relay/sni", a.changeRelaySNI)
 	g.POST("/relay/iproyal", a.iproyal)
 	g.POST("/relay/iproyal/session", a.savedRoyal)
 	g.GET("/relay", a.readRelays)
@@ -761,4 +762,23 @@ func studioAdmin(c *gin.Context) {
 	}
 	v, e := service.StudioAdmin(user.Id, req)
 	jsonObj(c, v, e)
+}
+
+func (a *XraySettingController) changeRelaySNI(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	user := session.GetLoginUser(c)
+	var r service.RelaySNIChange
+	if user == nil || c.ShouldBind(&r) != nil {
+		jsonObj(c, nil, errors.New("无效请求"))
+		return
+	}
+	if service.StudioBackup() != nil {
+		jsonObj(c, nil, errors.New("备份失败，未修改域名"))
+		return
+	}
+	if err := r.Apply(user.Id, a.relayApply()); err != nil {
+		jsonObj(c, nil, err)
+		return
+	}
+	jsonObj(c, true, nil)
 }

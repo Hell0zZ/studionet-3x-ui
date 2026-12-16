@@ -16,6 +16,7 @@ import (
 )
 
 type RelaySummary struct {
+	SNI      string         `json:"sni,omitempty"`
 	Session  string         `json:"royal_session,omitempty"`
 	NodeID   string         `json:"node_id"`
 	Country  string         `json:"country"`
@@ -60,7 +61,7 @@ func ReadRelays(userID, id int) (any, error) {
 	if id > 0 {
 		q = q.Where("id = ?", id)
 	} else {
-		q = q.Select("id", "tag", "remark", "port", "protocol", "enable")
+		q = q.Select("id", "stream_settings", "tag", "remark", "port", "protocol", "enable")
 	}
 	var rows []model.Inbound
 	if q.Order("id DESC").Find(&rows).Error != nil {
@@ -107,6 +108,14 @@ func ReadRelays(userID, id int) (any, error) {
 			row := RelaySummary{ID: in.Id, Label: studioLabel(in), Port: in.Port, Inbound: in.Protocol, Protocol: protocol, Enabled: in.Enable}
 			if managed {
 				row.NodeID = b.Node
+				if in.Protocol == model.VLESS && protocol != "" {
+					var stream struct {
+						RealitySettings struct{ ServerNames []string }
+					}
+					if json.Unmarshal([]byte(in.StreamSettings), &stream) == nil && len(stream.RealitySettings.ServerNames) == 1 {
+						row.SNI = stream.RealitySettings.ServerNames[0]
+					}
+				}
 				if l := profileData.Lines[b.Node]; l != nil {
 					row.Country = l.Country
 					if protocol == "http" || protocol == "socks" {

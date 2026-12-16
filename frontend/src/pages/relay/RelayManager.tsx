@@ -28,6 +28,7 @@ import CopyLink, { copyLink } from './CopyLink';
 import { mixedLink, shareNode, type RelayNode } from './share';
 
 type Row = {
+  sni?: string;
   royal_session?: string;
   node_id: string;
   country: string;
@@ -523,6 +524,7 @@ export default function RelayManager({
                   onClick={() =>
                     editor.current?.edit({
                       node_id: r.node_id,
+                      sni: r.sni,
                       name: r.label,
                       country: r.country || '',
                       enabled: r.enabled,

@@ -65,7 +65,9 @@ export const health: Record<string, string> = {
   unknown: '待核验',
   stale: '检测过期',
 };
-type EditableNode = Pick<NodeInfo, 'name' | 'type' | 'country' | 'node_id' | 'enabled'>;
+type EditableNode = Pick<NodeInfo, 'name' | 'type' | 'country' | 'node_id' | 'enabled'> & {
+  sni?: string;
+};
 export type NodeEditor = { edit: (n: EditableNode) => void };
 export default function StudioNet({
   reload,
@@ -83,6 +85,7 @@ export default function StudioNet({
     [entry, setEntry] = useState('');
   const [name, setName] = useState('');
   const [notice, setNotice] = useState('');
+  const [sni, setSNI] = useState('');
   const [line, setLine] = useState<EditableNode>(),
     [country, setCountry] = useState(''),
     [label, setLabel] = useState('');
@@ -152,8 +155,33 @@ export default function StudioNet({
   function edit(n: EditableNode) {
     setError('');
     setLine(n);
+    setSNI(n.sni ?? '');
     setLabel(n.name);
     setCountry(n.type === 'server_direct' ? '' : n.country);
+  }
+  const changingSNI = !!line?.sni && line.sni !== sni;
+  const metadataChanged = !!line && (label.trim() !== line.name || country !== line.country);
+  async function saveSNI() {
+    if (!line || busy || metadataChanged) return;
+    setBusy(true);
+    setError('');
+    try {
+      const res = await HttpUtil.post<boolean>(
+        '/panel/api/xray/relay/sni',
+        { node: line.node_id, current: line.sni, next: sni },
+        { silent: true },
+      );
+      if (!res.success) {
+        setError(res.msg || '未能修改域名，请刷新重试。');
+        return;
+      }
+      setLine(undefined);
+      await reload?.();
+    } catch {
+      setError('请刷新列表并核对当前域名。');
+    } finally {
+      setBusy(false);
+    }
   }
   const link = url && view?.Token ? url + '#token=' + view.Token : '';
   const preview = view?.PreviewNodes ?? view?.Nodes ?? [];
@@ -413,12 +441,13 @@ export default function StudioNet({
       <Modal
         open={!!line}
         title="编辑节点"
-        okText="保存修改"
+        okText={changingSNI ? '保存并应用域名' : '保存修改'}
         cancelText="取消"
         okButtonProps={{
-          disabled:
-            !label.trim() ||
-            (line?.type === 'residential' && !countries.some((c) => c.value === country)),
+          disabled: changingSNI
+            ? busy
+            : !label.trim() ||
+              (line?.type === 'residential' && !countries.some((c) => c.value === country)),
         }}
         confirmLoading={busy}
         cancelButtonProps={{ disabled: busy }}
@@ -427,11 +456,13 @@ export default function StudioNet({
         closable={!busy}
         onCancel={() => setLine(undefined)}
         onOk={() =>
-          run('line', {
-            ID: line?.node_id,
-            Name: label.trim(),
-            Country: country,
-          })
+          changingSNI
+            ? saveSNI()
+            : run('line', {
+                ID: line?.node_id,
+                Name: label.trim(),
+                Country: country,
+              })
         }
       >
         <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
@@ -440,6 +471,7 @@ export default function StudioNet({
             节点名称
             <Input
               id="sn-node"
+              disabled={changingSNI}
               aria-label="节点名称"
               maxLength={64}
               placeholder="请输入节点名称"
@@ -452,6 +484,7 @@ export default function StudioNet({
               出口国家
               <Select
                 id="sn-country"
+                disabled={changingSNI}
                 aria-label="出口国家"
                 placeholder="请选择出口国家"
                 options={countries}
@@ -461,9 +494,51 @@ export default function StudioNet({
               />
             </label>
           )}
-          <Typography.Text type="secondary">
-            修改将在软路由下次同步时生效。端口和连接凭据保持不变。
-          </Typography.Text>
+          {line?.sni && (
+            <details key={line.node_id}>
+              <summary style={{ cursor: 'pointer' }}>高级设置 · REALITY 域名</summary>
+              <div style={{ display: 'grid', gap: 8, marginTop: 12 }}>
+                <label htmlFor="sn-sni">目标域名（SNI）</label>
+                <Select
+                  id="sn-sni"
+                  aria-label="目标域名（SNI）"
+                  value={sni}
+                  disabled={busy || metadataChanged}
+                  onChange={setSNI}
+                  options={[
+                    'www.apple.com',
+                    'www.intel.com',
+                    'www.adobe.com',
+                    'www.python.org',
+                    'www.kernel.org',
+                    'www.mozilla.org',
+                    'www.cisco.com',
+                    'www.microsoft.com',
+                  ].map((value) => ({
+                    value,
+                    label: value === 'www.apple.com' ? value + '（默认）' : value,
+                  }))}
+                />
+                {metadataChanged && (
+                  <Typography.Text type="secondary">
+                    请先保存名称或国家，再修改域名。
+                  </Typography.Text>
+                )}
+              </div>
+            </details>
+          )}
+          {changingSNI ? (
+            <Alert
+              type="warning"
+              showIcon
+              title="保存后请重新分享节点链接"
+              description="应用时连接可能短暂中断。旧链接需要重新导入，软路由下次同步后生效。节点端口、密钥和出口代理保持不变。"
+            />
+          ) : (
+            <Typography.Text type="secondary">
+              修改将在软路由下次同步时生效。端口和连接凭据保持不变。
+            </Typography.Text>
+          )}
           {line?.enabled ? (
             <Typography.Text type="secondary">
               如需删除，请先在节点列表停用，再打开「编辑」。

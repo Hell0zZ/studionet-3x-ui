@@ -668,3 +668,26 @@ it('only offers switching for saved IPRoyal nodes and links the measured address
   post.mockRestore();
   get.mockRestore();
 });
+
+it('applies a saved node SNI change without submitting any credentials or metadata', async () => {
+  const get = vi
+    .spyOn(HttpUtil, 'get')
+    .mockResolvedValue(new Msg(true, '', [{ ...sampleRow, sni: 'www.intel.com' }]));
+  const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(status('ready'));
+  renderWithProviders(<RelayPage />);
+  fireEvent.click(screen.getByText('节点管理'));
+  fireEvent.click(await screen.findByRole('button', { name: /^编\s*辑$/ }));
+  fireEvent.click(await screen.findByText(/高级设置 · REALITY/));
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: '目标域名（SNI）' }));
+  fireEvent.click(await screen.findByText('www.apple.com（默认）'));
+  fireEvent.click(await screen.findByText('保存并应用域名'));
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/panel/api/xray/relay/sni',
+      { node: sampleRow.node_id, current: 'www.intel.com', next: 'www.apple.com' },
+      { silent: true },
+    ),
+  );
+  get.mockRestore();
+  post.mockRestore();
+});
