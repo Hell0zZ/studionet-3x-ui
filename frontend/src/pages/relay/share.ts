@@ -28,6 +28,7 @@ export function shareNode(node: RelayNode, address: string) {
   const params = new URLSearchParams({
     encryption: 'none',
     security: 'reality',
+    'support-x25519mlkem768': 'true',
     type: 'tcp',
     flow,
     sni,
@@ -49,7 +50,11 @@ export function shareNode(node: RelayNode, address: string) {
     flow,
     servername: sni,
     'client-fingerprint': 'chrome',
-    'reality-opts': { 'public-key': publicKey, 'short-id': shortId },
+    'reality-opts': {
+      'public-key': publicKey,
+      'short-id': shortId,
+      'support-x25519mlkem768': true,
+    },
     udp: false,
   };
   const group = label === 'PROXY' ? 'RELAY' : 'PROXY';

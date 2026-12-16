@@ -93,6 +93,9 @@ it.each(['socks', 'http', 'direct'])(
     expect(result.link).toContain('vless://demo@203.0.113.1:443?');
     expect(result.link).toContain('pbk=public');
     expect(result.link).toContain('sid=1234');
+    expect(new URL(result.link).searchParams.get('support-x25519mlkem768')).toBe('true');
+    const proxy = JSON.parse(result.yaml.split('\n')[1].slice(4));
+    expect(proxy['reality-opts']['support-x25519mlkem768']).toBe(true);
     expect(result.yaml).toContain('"udp":false');
   },
 );
