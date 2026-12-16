@@ -30,7 +30,15 @@ var bootstrap = map[string]string{"quad9": "9.9.9.9", "google": "8.8.8.8", "clou
 
 // Use a client-only Xray instance. No listeners, fallback dialer or system proxy.
 func studioClient(c RelayResult, provider string) (*http.Client, func(), error) {
-	ob := map[string]any{"protocol": "vless", "settings": map[string]any{"vnext": []any{map[string]any{"address": "127.0.0.1", "port": c.Port, "users": []any{map[string]any{"id": c.UUID, "encryption": "none", "flow": "xtls-rprx-vision"}}}}}, "streamSettings": map[string]any{"network": "tcp", "security": "reality", "realitySettings": map[string]any{"serverName": c.SNI, "publicKey": c.PublicKey, "shortId": c.ShortID, "fingerprint": "chrome"}}}
+	var ob map[string]any
+	if c.Method == relaySSMethod && c.Password != "" {
+		server := map[string]any{"address": "127.0.0.1", "port": c.Port, "method": c.Method, "password": c.Password}
+		ob = map[string]any{"protocol": "shadowsocks", "settings": map[string]any{"servers": []any{server}}}
+	} else if c.UUID != "" && c.Method == "" {
+		ob = map[string]any{"protocol": "vless", "settings": map[string]any{"vnext": []any{map[string]any{"address": "127.0.0.1", "port": c.Port, "users": []any{map[string]any{"id": c.UUID, "encryption": "none", "flow": "xtls-rprx-vision"}}}}}, "streamSettings": map[string]any{"network": "tcp", "security": "reality", "realitySettings": map[string]any{"serverName": c.SNI, "publicKey": c.PublicKey, "shortId": c.ShortID, "fingerprint": "chrome"}}}
+	} else {
+		return nil, nil, errStudio
+	}
 	raw, _ := json.Marshal(map[string]any{"log": map[string]string{"loglevel": "none"}, "outbounds": []any{ob}})
 	var cfg conf.Config
 	if json.Unmarshal(raw, &cfg) != nil {
@@ -245,7 +253,7 @@ func StudioSweep(ctx context.Context) {
 			if !n.Checking {
 				continue
 			}
-			if !n.canProbe() || n.credentials.UUID == "" {
+			if !n.canProbe() || n.credentials.Port == 0 {
 				manualProbes.CompareAndDelete(n.ID, n.fp)
 				continue
 			}

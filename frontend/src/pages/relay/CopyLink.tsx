@@ -17,28 +17,32 @@ type Props = { link: string; yaml?: string; http?: string };
 export default function CopyLink({ link, yaml, http }: Props) {
   const [status, setStatus] = useState<{ name: string; ok: boolean }>();
   const [pending, setPending] = useState(false);
+  const ss = link.startsWith('ss://');
+  const nameOfLink = ss ? 'SS 链接' : 'VLESS 链接';
   const options = http
     ? [
-        { name: 'SOCKS5 链接', hint: 'SOCKS5', icon: <LinkOutlined />, value: link },
-        { name: 'HTTP 链接', hint: 'HTTP', icon: <LinkOutlined />, value: http },
+        { name: 'SOCKS5 链接', hint: 'SOCKS5', icon: <LinkOutlined aria-hidden />, value: link },
+        { name: 'HTTP 链接', hint: 'HTTP', icon: <LinkOutlined aria-hidden />, value: http },
       ]
     : [
         {
           name: 'Clash',
           hint: '完整 YAML 配置 · 适用于 OpenClash / Mihomo',
-          icon: <FileTextOutlined />,
+          icon: <FileTextOutlined aria-hidden />,
           value: yaml,
         },
         {
           name: 'V2ray',
-          hint: 'VLESS 链接 · 在 v2rayN / v2rayNG 从剪贴板导入',
-          icon: <LinkOutlined />,
+          hint: nameOfLink + ' · 在 v2rayN / v2rayNG 从剪贴板导入',
+          icon: <LinkOutlined aria-hidden />,
           value: link,
         },
         {
           name: 'PassWall2',
-          hint: 'VLESS 链接 · 在软路由中导入节点，选择 Xray 内核',
-          icon: <CodeOutlined />,
+          hint: ss
+            ? 'SS 链接 · 仅 TCP，旧版路由器可选 ss-local'
+            : 'VLESS 链接 · 需要支持 REALITY 的新版 Xray 内核',
+          icon: <CodeOutlined aria-hidden />,
           value: link,
         },
       ];
@@ -68,11 +72,11 @@ export default function CopyLink({ link, yaml, http }: Props) {
               <span className="rl-copy-action">
                 {current?.ok ? (
                   <>
-                    <CheckOutlined /> 已复制
+                    <CheckOutlined aria-hidden /> 已复制
                   </>
                 ) : (
                   <>
-                    <CopyOutlined /> 复制
+                    <CopyOutlined aria-hidden /> 复制
                   </>
                 )}
               </span>
@@ -82,7 +86,7 @@ export default function CopyLink({ link, yaml, http }: Props) {
                 <Typography.Text type="warning">复制失败，请手动选择并复制。</Typography.Text>
                 <Input.TextArea
                   readOnly
-                  aria-label={value === link && !http ? 'VLESS 链接' : name}
+                  aria-label={value === link && !http ? nameOfLink : name}
                   value={value}
                   autoSize={{ minRows: 2, maxRows: 6 }}
                   onFocus={(e) => e.target.select()}

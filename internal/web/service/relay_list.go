@@ -151,14 +151,20 @@ func studioHost(host string) bool {
 
 func studioCredentials(in model.Inbound) (RelayResult, error) {
 	var settings struct {
-		Clients  []model.Client
-		Accounts []struct{ User, Pass string }
+		Method, Network, Password string
+		Clients                   []model.Client
+		Accounts                  []struct{ User, Pass string }
 	}
 	if in.Port < 1 || in.Port > 65535 || json.Unmarshal([]byte(in.Settings), &settings) != nil {
 		return RelayResult{}, errRelayRead
 	}
 	result := RelayResult{Port: in.Port}
 	switch in.Protocol {
+	case model.Shadowsocks:
+		if settings.Method != relaySSMethod || settings.Network != "tcp" || settings.Password != "" || len(settings.Clients) != 1 || settings.Clients[0].Password == "" {
+			return RelayResult{}, errRelayRead
+		}
+		result.Method, result.Password = settings.Method, settings.Clients[0].Password
 	case model.Mixed:
 		if len(settings.Accounts) != 1 || settings.Accounts[0].Pass == "" {
 			return RelayResult{}, errRelayRead

@@ -73,7 +73,6 @@ func (p *profile) newLink(g *model.StudioGrant) string {
 }
 
 type profile struct {
-	Legacy   map[string]LegacyAccess `json:",omitempty"`
 	LinkKey  string
 	Nonces   map[string]string
 	Entry    string
@@ -85,6 +84,7 @@ type StudioRequest struct {
 	Strict, ClearOverride                                     bool
 }
 type studioRow struct {
+	Protocol    string         `json:"protocol,omitempty"` // Empty means the original v1 VLESS format.
 	BlockReason string         `json:"block_reason,omitempty"`
 	PausedAt    string         `json:"paused_at,omitempty"`
 	ID          string         `json:"node_id"`
@@ -109,6 +109,7 @@ type studioItem struct {
 	key, fp, remark                              string
 	generation                                   uint64
 	credentials                                  RelayResult
+	inbound                                      model.Protocol
 }
 type studioView struct {
 	Server, Entry, Token, ServerName string
@@ -201,15 +202,21 @@ func studioClients(db *gorm.DB, ids []int) (map[studioClientID]bool, error) {
 }
 
 func studioApplied(live xray.InboundConfig, in model.Inbound, c model.Client) bool {
-	if live.Port != in.Port || live.Protocol != string(model.VLESS) {
+	if live.Port != in.Port || live.Protocol != string(in.Protocol) {
 		return false
 	}
-	var clients struct{ Clients []model.Client }
+	var clients struct {
+		Clients                   []model.Client
+		Method, Network, Password string
+	}
 	// The generated config omits panel-only fields such as enable and subId.
 	if json.Unmarshal(live.Settings, &clients) != nil || len(clients.Clients) != 1 {
 		return false
 	}
 	got := clients.Clients[0]
+	if in.Protocol == model.Shadowsocks {
+		return got.Email == c.Email && c.Password != "" && got.Password == c.Password && clients.Method == relaySSMethod && clients.Network == "tcp" && clients.Password == ""
+	}
 	if got.Email != c.Email || got.ID != c.ID || got.Flow != c.Flow {
 		return false
 	}
@@ -308,10 +315,13 @@ func (p profile) studioItems(db *gorm.DB, rows []model.Inbound, running bool) ([
 		creds, e := studioCredentials(in)
 		n := studioItem{
 			studioRow: studioRow{ID: key, Name: studioLabel(in), Kind: kind, Country: l.Country, Enabled: in.Enable && (!validClient || c.Enable), Health: "ready", DNS: p.policy(l)},
-			InboundID: in.Id, Override: l.Override != nil, key: key, remark: in.Remark, generation: l.Generation, credentials: creds,
+			inbound:   in.Protocol, InboundID: in.Id, Override: l.Override != nil, key: key, remark: in.Remark, generation: l.Generation, credentials: creds,
 		}
 		// Preserve checks from before generation tracking until a relevant setting changes.
 		fp := fmt.Sprint(in.Port, in.StreamSettings, c.ID, string(routes.outbounds[target]), n.Country, n.DNS)
+		if in.Protocol == model.Shadowsocks {
+			fp += fmt.Sprint(in.Protocol, creds.Method, c.Password)
+		}
 		if l.Generation != 0 {
 			fp += fmt.Sprintf("#%d", l.Generation)
 		}
@@ -350,7 +360,7 @@ func (p profile) studioItems(db *gorm.DB, rows []model.Inbound, running bool) ([
 			n.Health = "offline"
 		case !n.Enabled:
 			n.Health = "disabled"
-		case invalidPolicy || e != nil || !validClient || in.Protocol != model.VLESS || b.Tag != in.Tag || b.Email != c.Email || !routes.validBinding(b):
+		case invalidPolicy || e != nil || !validClient || (in.Protocol != model.VLESS && in.Protocol != model.Shadowsocks) || b.Tag != in.Tag || b.Email != c.Email || !routes.validBinding(b):
 			n.Health = "failed"
 			n.Failure = "入站、DNS 或路由配置异常"
 			n.credentials = RelayResult{}
@@ -446,7 +456,7 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 						return errStudio
 					}
 				}
-				v.PreviewNodes, e = studioSubscriptionRows(db, v, g, time.Now(), false)
+				v.PreviewNodes, e = studioSubscriptionRows(db, v, g, studioFeedOptions{includeSS: true})
 				return e
 			}
 			r.Name = strings.TrimSpace(r.Name)
@@ -506,7 +516,6 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 						return errStudio
 					}
 					delete(p.Lines, n.key)
-					delete(p.Legacy, n.key)
 				}
 				if r.Action == "line" {
 					if r.Name != "" && r.Name != n.remark {
@@ -603,7 +612,7 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 		v, _, e = studioRead(db, owner, running, time.Now())
 		v.Token = token
 		if e == nil && g.Scope == "server" && (r.Action == "saveServer" || r.Action == "rotate") {
-			v.PreviewNodes, e = studioSubscriptionRows(db, v, g, time.Now(), false)
+			v.PreviewNodes, e = studioSubscriptionRows(db, v, g, studioFeedOptions{includeSS: true})
 		}
 		return e
 	})
@@ -636,16 +645,21 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 	return v, nil
 }
 
+type studioFeedOptions struct {
+	includeSS       bool
+	withCredentials bool
+}
+
 // Preview and feed use the same scope and health checks. Only the authenticated feed
 // receives connection parameters. Keep Nodes limited to the current owner's editable rows.
-func studioSubscriptionRows(db *gorm.DB, v studioView, g model.StudioGrant, now time.Time, withCredentials bool) ([]studioRow, error) {
+func studioSubscriptionRows(db *gorm.DB, v studioView, g model.StudioGrant, opts studioFeedOptions) ([]studioRow, error) {
 	if g.Scope == "server" {
 		var others []int
 		if e := managedStudioInbounds(db).Distinct("user_id").Where("user_id <> ?", g.Owner).Order("user_id").Pluck("user_id", &others).Error; e != nil {
 			return nil, e
 		}
 		for _, id := range others {
-			other, _, e := studioRead(db, id, v.Running, now)
+			other, _, e := studioRead(db, id, v.Running, time.Now())
 			if e != nil {
 				return nil, e
 			}
@@ -654,13 +668,24 @@ func studioSubscriptionRows(db *gorm.DB, v studioView, g model.StudioGrant, now 
 	}
 	nodes := []studioRow{}
 	for _, n := range v.Nodes {
+		// Older plugins reject the complete snapshot on encountering an SS
+		// connection. Filter by the actual protocol even when a node is paused.
+		if n.inbound == model.Shadowsocks && opts.includeSS {
+			n.Protocol = "ss"
+		} else if n.inbound != model.VLESS {
+			continue
+		}
 		if !inScope(g, n.studioRow) {
 			continue
 		}
 		n.Observed = n.ResolverCountry
-		if withCredentials && n.Enabled && n.Health == "ready" {
+		if opts.withCredentials && n.Enabled && n.Health == "ready" {
 			c := n.credentials
-			n.Connection = map[string]any{"server": v.Entry, "port": c.Port, "uuid": c.UUID, "sni": c.SNI, "public_key": c.PublicKey, "short_id": c.ShortID, "protocol": "vless", "transport": "tcp", "security": "reality", "flow": "xtls-rprx-vision", "fingerprint": "chrome", "udp": false}
+			if n.inbound == model.Shadowsocks {
+				n.Connection = map[string]any{"server": v.Entry, "port": c.Port, "protocol": "ss", "transport": "tcp", "cipher": c.Method, "password": c.Password, "udp": false}
+			} else {
+				n.Connection = map[string]any{"server": v.Entry, "port": c.Port, "uuid": c.UUID, "sni": c.SNI, "public_key": c.PublicKey, "short_id": c.ShortID, "protocol": "vless", "transport": "tcp", "security": "reality", "flow": "xtls-rprx-vision", "fingerprint": "chrome", "udp": false}
+			}
 		}
 		nodes = append(nodes, n.studioRow)
 	}
@@ -668,6 +693,13 @@ func studioSubscriptionRows(db *gorm.DB, v studioView, g model.StudioGrant, now 
 }
 
 func StudioSnapshot(token string, running bool) (any, error) {
+	return StudioSnapshotFor(token, running, "")
+}
+
+// StudioSnapshotFor only adds SS when a client explicitly advertises it.
+// Token, scope, node health and the 30-minute expiry apply to both profiles.
+func StudioSnapshotFor(token string, running bool, protocols string) (any, error) {
+	includeSS := slices.ContainsFunc(strings.Split(protocols, ","), func(s string) bool { return strings.EqualFold(strings.TrimSpace(s), "ss") })
 	if len(token) != 52 {
 		return nil, ErrStudioAuth
 	}
@@ -688,7 +720,7 @@ func StudioSnapshot(token string, running bool) (any, error) {
 		if err != nil || !studioHost(v.Entry) {
 			return errStudio
 		}
-		nodes, err := studioSubscriptionRows(db, v, g, now, true)
+		nodes, err := studioSubscriptionRows(db, v, g, studioFeedOptions{includeSS: includeSS, withCredentials: true})
 		if err != nil {
 			return err
 		}

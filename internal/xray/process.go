@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -517,10 +518,16 @@ func marshalProcessConfig(cfg *Config) ([]byte, error) {
 		if in.StudioSocket == "" {
 			return nil, errors.New("missing private StudioNet socket")
 		}
-		in.Listen, _ = json.Marshal(in.StudioSocket)
-	}
-	if err := attachLegacySS(&copyCfg); err != nil {
-		return nil, err
+		if in.Protocol == "shadowsocks" {
+			addr, err := netip.ParseAddrPort(in.StudioSocket)
+			if err != nil || !addr.Addr().IsLoopback() || addr.Port() == 0 {
+				return nil, errors.New("invalid private StudioNet SS socket")
+			}
+			in.Listen, _ = json.Marshal(addr.Addr().String())
+			in.Port = int(addr.Port())
+		} else {
+			in.Listen, _ = json.Marshal(in.StudioSocket)
+		}
 	}
 	return json.MarshalIndent(copyCfg, "", "  ")
 }

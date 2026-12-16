@@ -38,6 +38,7 @@ type RelayRequest struct {
 	Password string `form:"password"`
 }
 type RelayResult struct {
+	Method    string `json:"method,omitempty"`
 	UUID      string `json:"uuid,omitempty"`
 	PublicKey string `json:"publicKey,omitempty"`
 	ShortID   string `json:"shortId,omitempty"`
@@ -50,6 +51,7 @@ type RelayResult struct {
 
 var relayMutex sync.Mutex
 
+const relaySSMethod = "aes-128-gcm"
 const defaultRelaySNI = "www.apple.com"
 
 var relaySNIs = [...]string{
@@ -73,7 +75,7 @@ func (r RelayRequest) valid() bool {
 	if r.Provider != "" && r.Provider != "generic" && (r.Provider != "iproyal" || r.RoyalSession() == "") {
 		return false
 	}
-	if !relayLabel.MatchString(r.Label) || (r.Inbound != "" && r.Inbound != "vless") {
+	if !relayLabel.MatchString(r.Label) || (r.Inbound != "" && r.Inbound != string(model.VLESS) && r.Inbound != string(model.Shadowsocks)) {
 		return false
 	}
 	if r.Protocol == "direct" {
@@ -180,6 +182,38 @@ func (r RelayRequest) template(raw, tag string) (string, error) {
 	return string(b), nil
 }
 
+func (r RelayRequest) configureInbound(in *model.Inbound, result *RelayResult) (model.Client, error) {
+	// Both protocols have a panel client record. Only VLESS uses the client ID on the wire.
+	client := model.Client{ID: uuid.NewString(), Email: "relay-" + rand.Text()[:12], Enable: true, SubID: rand.Text()}
+	if r.Inbound == string(model.Shadowsocks) {
+		client.Password = rand.Text()[:26] // StudioNet v1 uses exactly 26 base32 characters.
+		result.Method, result.Password = relaySSMethod, client.Password
+		settings, _ := json.Marshal(map[string]any{"method": relaySSMethod, "network": "tcp", "clients": []model.Client{client}})
+		in.Protocol = model.Shadowsocks
+		in.Settings = string(settings)
+		in.StreamSettings = `{"network":"tcp","security":"none"}`
+		return client, nil
+	}
+	realityKey, e := ecdh.X25519().GenerateKey(rand.Reader)
+	if e != nil {
+		return model.Client{}, errRelaySave
+	}
+	var sid [8]byte
+	rand.Read(sid[:])
+	result.ShortID = hex.EncodeToString(sid[:])
+	result.PublicKey = base64.RawURLEncoding.EncodeToString(realityKey.PublicKey().Bytes())
+	result.UUID = client.ID
+	result.SNI = defaultRelaySNI
+	client.Flow = "xtls-rprx-vision"
+	settings, _ := json.Marshal(map[string]any{"clients": []model.Client{client}, "decryption": "none", "encryption": "none"})
+	reality := map[string]any{"target": result.SNI + ":443", "serverNames": []string{result.SNI}, "privateKey": base64.RawURLEncoding.EncodeToString(realityKey.Bytes()), "shortIds": []string{result.ShortID}, "settings": map[string]string{"publicKey": result.PublicKey, "fingerprint": "chrome", "serverName": result.SNI, "spiderX": "/"}}
+	stream, _ := json.Marshal(map[string]any{"network": "tcp", "security": "reality", "realitySettings": reality})
+	in.Protocol = model.VLESS
+	in.Settings = string(settings)
+	in.StreamSettings = string(stream)
+	return client, nil
+}
+
 // Serialize through runtime reconciliation. Never include proxy credentials in errors or SQL logs.
 func (r RelayRequest) Create(userID int, apply func() error) (*RelayResult, error) {
 	if r.Protocol == "direct" {
@@ -198,23 +232,10 @@ func (r RelayRequest) Create(userID int, apply func() error) (*RelayResult, erro
 	result := &RelayResult{Running: apply != nil}
 	in := model.Inbound{UserId: userID, Remark: r.Label, Tag: "in-" + tag, Enable: true, Sniffing: `{"enabled":false}`}
 	defer func() { applyingRelayID.Store(0) }()
-	realityKey, e := ecdh.X25519().GenerateKey(rand.Reader)
-	if e != nil {
-		return nil, errRelaySave
+	client, err := r.configureInbound(&in, result)
+	if err != nil {
+		return nil, err
 	}
-	var sid [8]byte
-	rand.Read(sid[:])
-	result.ShortID = hex.EncodeToString(sid[:])
-	result.PublicKey = base64.RawURLEncoding.EncodeToString(realityKey.PublicKey().Bytes())
-	result.UUID = uuid.NewString()
-	result.SNI = defaultRelaySNI
-	client := model.Client{ID: result.UUID, Flow: "xtls-rprx-vision", Email: "relay-" + rand.Text()[:12], Enable: true, SubID: rand.Text()}
-	settings, _ := json.Marshal(map[string]any{"clients": []model.Client{client}, "decryption": "none", "encryption": "none"})
-	reality := map[string]any{"target": result.SNI + ":443", "serverNames": []string{result.SNI}, "privateKey": base64.RawURLEncoding.EncodeToString(realityKey.Bytes()), "shortIds": []string{result.ShortID}, "settings": map[string]string{"publicKey": result.PublicKey, "fingerprint": "chrome", "serverName": result.SNI, "spiderX": "/"}}
-	stream, _ := json.Marshal(map[string]any{"network": "tcp", "security": "reality", "realitySettings": reality})
-	in.Protocol = model.VLESS
-	in.Settings = string(settings)
-	in.StreamSettings = string(stream)
 	db := database.GetDB().Session(&gorm.Session{Logger: logger.Discard})
 	var old model.Setting
 	var createdClient model.ClientRecord
@@ -226,7 +247,7 @@ func (r RelayRequest) Create(userID int, apply func() error) (*RelayResult, erro
 		defer studioLock.Unlock()
 		return db.Transaction(fn)
 	}
-	err := transaction(func(tx *gorm.DB) error {
+	err = transaction(func(tx *gorm.DB) error {
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("key = ?", key).First(&old).Error
 		missing = database.IsNotFound(err)
 		if missing {

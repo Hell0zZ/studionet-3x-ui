@@ -46,7 +46,7 @@ import CopyLink from './CopyLink';
 import { shareNode, type RelayNode } from './share';
 import { parseProxy } from './parse';
 
-type Result = RelayNode & { port: number; running: boolean };
+type Result = RelayNode & { running: boolean };
 
 export default function RelayPage() {
   const { isDark, isUltra, antdThemeConfig } = useTheme();
@@ -85,12 +85,13 @@ export function RelayContent() {
   const host = Form.useWatch('host', form);
   const port = Form.useWatch('port', form);
   const protocol = Form.useWatch('protocol', form);
+  const inbound = Form.useWatch('inbound', form);
   const [provider, setProvider] = useState('auto');
   const direct = protocol === 'direct';
   const [entry, setEntry] = useState('');
   const [manualServer, setServer] = useState<string>();
   const server = manualServer ?? (entry || window.location.hostname);
-  const share = result?.uuid ? shareNode(result, server) : null;
+  const share = result ? shareNode(result, server) : null;
   const [parsed, setParsed] = useState(false);
   const importedCountry = useRef(false);
   function reset() {
@@ -135,15 +136,16 @@ export function RelayContent() {
     setError('');
     try {
       const request = direct
-        ? { protocol: 'direct', inbound: 'vless', label: '服务器直连' }
-        : { ...data, ...(provider === 'auto' ? {} : { provider }), inbound: 'vless' };
+        ? { protocol: 'direct', inbound, label: '服务器直连' }
+        : { ...data, ...(provider === 'auto' ? {} : { provider }), inbound };
       const msg = await HttpUtil.post<Result>('/panel/api/xray/relay', request, { silent: true });
       if (!msg.success || !msg.obj) setError(msg.msg || '创建失败');
       else {
         setParsed(false);
         form.resetFields();
+        form.setFieldValue('inbound', inbound);
         setProvider('auto');
-        if (msg.obj.uuid && manualServer === undefined) {
+        if (manualServer === undefined) {
           const saved = await HttpUtil.post<{ Entry: string }>(
             '/panel/api/xray/studio',
             { Action: '' },
@@ -162,7 +164,7 @@ export function RelayContent() {
       icon: <ApiOutlined aria-hidden />,
       name: '本机入站',
       value: direct ? '服务器直连' : label || '等待填写标签',
-      detail: '自动分配 TCP 端口',
+      detail: (inbound === 'shadowsocks' ? 'SS' : 'VLESS') + ' · 自动分配 TCP 端口',
     },
     {
       icon: <BranchesOutlined aria-hidden />,
@@ -245,10 +247,28 @@ export function RelayContent() {
               setError('');
               setParsed(false);
             }}
-            initialValues={{ protocol: 'socks' }}
+            initialValues={{ inbound: 'vless', protocol: 'socks' }}
             disabled={busy || testing}
             autoComplete="off"
           >
+            <Form.Item
+              label="入站协议"
+              name="inbound"
+              extra={
+                inbound === 'shadowsocks'
+                  ? 'SS 仅支持 TCP。同步到软路由需「StudioNet 手机管理」v1.0.9 或更高版本。'
+                  : undefined
+              }
+            >
+              <Radio.Group
+                optionType="button"
+                buttonStyle="solid"
+                options={[
+                  { label: 'VLESS（默认）', value: 'vless' },
+                  { label: 'Shadowsocks（SS）', value: 'shadowsocks' },
+                ]}
+              />
+            </Form.Item>
             <div className="rl-pair">
               {direct ? (
                 <Form.Item label="节点名称" htmlFor="direct-name">
@@ -436,7 +456,8 @@ export function RelayContent() {
             >
               <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
                 <Typography.Text>
-                  {result.label} · VLESS · TCP {result.port}
+                  {result.label} · {'method' in result ? 'Shadowsocks（SS）' : 'VLESS'} · TCP{' '}
+                  {result.port}
                 </Typography.Text>
                 <label htmlFor="share-server">服务器公网 IP 或域名</label>
                 <Input

@@ -55,7 +55,6 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g.POST("/update", a.updateSetting)
 	g.POST("/studio", studioAdmin)
 	g.POST("/relay", a.createRelay)
-	g.POST("/relay/ss", a.legacySS)
 	g.POST("/relay/sni", a.changeRelaySNI)
 	g.POST("/relay/iproyal", a.iproyal)
 	g.POST("/relay/iproyal/session", a.savedRoyal)
@@ -733,7 +732,8 @@ func StudioFeed(c *gin.Context) {
 		c.JSON(401, gin.H{"error": "unauthorized"})
 		return
 	}
-	result, e := service.StudioSnapshot(token, new(service.XrayService).IsXrayRunning())
+	c.Writer.Header().Add("Vary", "X-StudioNet-Protocols")
+	result, e := service.StudioSnapshotFor(token, new(service.XrayService).IsXrayRunning(), c.GetHeader("X-StudioNet-Protocols"))
 	if errors.Is(e, service.ErrStudioAuth) {
 		c.JSON(401, gin.H{"error": "unauthorized"})
 		return
@@ -782,25 +782,4 @@ func (a *XraySettingController) changeRelaySNI(c *gin.Context) {
 		return
 	}
 	jsonObj(c, true, nil)
-}
-
-func (a *XraySettingController) legacySS(c *gin.Context) {
-	c.Header("Cache-Control", "no-store")
-	user := session.GetLoginUser(c)
-	if user == nil {
-		jsonObj(c, nil, errors.New("请先登录"))
-		return
-	}
-	action := c.PostForm("action")
-	if action == "enable" && !a.XrayService.IsXrayRunning() {
-		jsonObj(c, nil, errors.New("请先启动 Xray"))
-		return
-	}
-	data, err := service.LegacySS(user.Id, c.PostForm("node"), action, func() error {
-		if !a.XrayService.IsXrayRunning() && action == "disable" {
-			return nil
-		}
-		return a.XrayService.RestartXray(true)
-	})
-	jsonObj(c, data, err)
 }

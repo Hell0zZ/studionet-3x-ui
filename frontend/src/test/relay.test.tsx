@@ -14,7 +14,7 @@ it('splits a pasted URL, sends structured fields, and clears the upstream secret
     }),
   );
   renderWithProviders(<RelayPage />);
-  expect(screen.queryByText('入站协议')).toBeNull();
+  expect(screen.getByRole('radio', { name: 'VLESS（默认）', checked: true })).toBeTruthy();
   expect(screen.queryByText('VLESS + REALITY + Vision')).toBeNull();
   expect(screen.queryByText(/Mixed/)).toBeNull();
   fireEvent.change(screen.getByPlaceholderText('例如 东京-01'), { target: { value: 'test-01' } });
@@ -441,7 +441,7 @@ it('keeps the manual share address on refresh and handles both clipboard failure
 
 it('previews all server nodes and falls back to owner nodes for earlier servers', async () => {
   const owner = { node_id: 'a', name: '甲线路', country: 'MY', health: 'ready' };
-  const other = { node_id: 'b', name: '乙线路', country: 'TH', health: 'disabled' };
+  const other = { node_id: 'b', name: '乙线路', country: 'TH', health: 'disabled', protocol: 'ss' };
   const view = {
     ServerName: '整机',
     PreviewOrigin: 'https://panel.example.org',
@@ -457,7 +457,9 @@ it('previews all server nodes and falls back to owner nodes for earlier servers'
   renderWithProviders(<RelayPage />);
   fireEvent.click(screen.getByText('订阅管理'));
   await screen.findByText('整机 · 2 个节点 · 1 个可用');
-  expect(screen.getByText(/乙线路.*已停用/)).toBeTruthy();
+  expect(screen.getByText(/甲线路 · VLESS/)).toBeTruthy();
+  expect(screen.getByText(/乙线路 · SS.*已停用/)).toBeTruthy();
+  expect(screen.getByText(/v1\.0\.9.*同步 VLESS 和 SS 节点，旧版只同步 VLESS/)).toBeTruthy();
   expect(screen.getByText(/立即同步/)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: /^刷\s*新$/ }));
   await screen.findByText('整机 · 1 个节点 · 1 个可用');
@@ -703,5 +705,116 @@ it('applies a saved node SNI change without submitting any credentials or metada
     ),
   );
   get.mockRestore();
+  post.mockRestore();
+});
+
+const ssDetails = { port: 32012, method: 'aes-128-gcm', password: 'example-secret' };
+
+it('creates an independent SS inbound with the selected proxy, then shares the node password only', async () => {
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(new Msg(true, '', { ...ssDetails, running: true }))
+    .mockResolvedValueOnce(status('ready'));
+  const copy = vi.spyOn(ClipboardManager, 'copyText').mockResolvedValue(true);
+  renderWithProviders(<RelayPage />);
+  fireEvent.click(screen.getByRole('radio', { name: 'Shadowsocks（SS）' }));
+  expect(await screen.findByText(/SS 仅支持 TCP.*v1\.0\.9 或更高版本/)).toBeTruthy();
+  fireEvent.change(screen.getByPlaceholderText('例如 东京-01'), { target: { value: '马来-01' } });
+  fireEvent.change(screen.getByLabelText('快速导入'), {
+    target: { value: 'curl -x socks5://demo:fake_country-my@proxy.example.org:1337' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: '创建中转' }));
+  await screen.findByText('马来-01 · Shadowsocks（SS） · TCP 32012');
+  expect(post).toHaveBeenCalledWith(
+    '/panel/api/xray/relay',
+    {
+      inbound: 'shadowsocks',
+      protocol: 'socks',
+      label: '马来-01',
+      host: 'proxy.example.org',
+      port: 1337,
+      username: 'demo',
+      password: 'fake_country-my',
+      country: 'MY',
+    },
+    { silent: true },
+  );
+  fireEvent.click(screen.getByText('PassWall2'));
+  await waitFor(() =>
+    expect(copy).toHaveBeenCalledWith(
+      'ss://' +
+        btoa('aes-128-gcm:example-secret').replace(/=+$/, '') +
+        '@edge.example.org:32012#' +
+        encodeURIComponent('马来-01'),
+    ),
+  );
+  const yaml = decodeURIComponent(
+    screen.getByText('下载 Clash YAML').closest('a')!.getAttribute('href')!,
+  );
+  expect(yaml).toContain('"type":"ss"');
+  expect(yaml).toContain('"password":"example-secret"');
+  expect(yaml).not.toMatch(/fake_country-my|proxy.example.org|vless|reality/);
+  fireEvent.click(screen.getByRole('button', { name: /重\s*置/ }));
+  expect(screen.getByRole('radio', { name: 'VLESS（默认）', checked: true })).toBeTruthy();
+  post.mockRestore();
+  copy.mockRestore();
+});
+
+it('offers a saved SS node with an SS QR code, link and Clash file, without a secondary switch', async () => {
+  const get = vi
+    .spyOn(HttpUtil, 'get')
+    .mockResolvedValueOnce(
+      new Msg(true, '', [
+        { ...sampleRow, inbound: 'shadowsocks', port: ssDetails.port },
+        { ...sampleRow, label: 'VLESS-only', id: 17, node_id: 'different' },
+      ]),
+    )
+    .mockResolvedValueOnce(new Msg(true, '', ssDetails));
+  const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(status('ready'));
+  const copy = vi.spyOn(ClipboardManager, 'copyText').mockResolvedValue(false);
+  renderWithProviders(<RelayPage />);
+  fireEvent.click(screen.getByText('节点管理'));
+  await screen.findByText('SS');
+  await screen.findByDisplayValue('edge.example.org');
+  fireEvent.change(screen.getByLabelText('搜索节点'), { target: { value: 'SS' } });
+  expect(screen.queryByText('VLESS-only')).toBeNull();
+  expect(get).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: /分\s*享/ }));
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog.querySelector('.ant-qrcode')).toBeTruthy();
+  expect(dialog.textContent).not.toMatch(/VLESS|开启 SS|旧设备兼容|SOCKS5 链接/);
+  expect(dialog.textContent).toContain('ss-local');
+  fireEvent.click(screen.getByText('PassWall2'));
+  const manual = (await screen.findByLabelText('SS 链接')) as HTMLTextAreaElement;
+  expect(manual.value).toMatch(/^ss:\/\/[^@]+@edge\.example\.org:32012#/);
+  expect(manual.readOnly).toBe(true);
+  fireEvent.click(screen.getByText('Clash'));
+  await waitFor(() =>
+    expect(copy).toHaveBeenLastCalledWith(expect.stringContaining('"cipher":"aes-128-gcm"')),
+  );
+  get.mockRestore();
+  post.mockRestore();
+  copy.mockRestore();
+});
+
+it('submits SS direct without any saved upstream fields', async () => {
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(new Msg(true, '', { ...ssDetails, running: true }))
+    .mockResolvedValueOnce(status('ready'));
+  renderWithProviders(<RelayPage />);
+  fireEvent.change(screen.getByLabelText('快速导入'), {
+    target: { value: 'host.example:8080:demo:password' },
+  });
+  fireEvent.click(screen.getByRole('radio', { name: 'Shadowsocks（SS）' }));
+  fireEvent.click(screen.getByRole('radio', { name: '服务器直连' }));
+  await screen.findByDisplayValue('服务器直连');
+  fireEvent.click(screen.getByRole('button', { name: '创建中转' }));
+  await screen.findByText('中转已创建');
+  expect(post).toHaveBeenCalledWith(
+    '/panel/api/xray/relay',
+    { protocol: 'direct', inbound: 'shadowsocks', label: '服务器直连' },
+    { silent: true },
+  );
   post.mockRestore();
 });

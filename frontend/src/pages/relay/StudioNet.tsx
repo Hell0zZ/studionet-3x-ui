@@ -14,6 +14,7 @@ import { copyLink } from './CopyLink';
 
 type DNS = { provider: string; strict: boolean };
 export type NodeInfo = {
+  protocol?: string;
   node_id: string;
   type: string;
   name: string;
@@ -66,6 +67,7 @@ export const health: Record<string, string> = {
   stale: '检测过期',
 };
 type EditableNode = Pick<NodeInfo, 'name' | 'type' | 'country' | 'node_id' | 'enabled'> & {
+  inbound: string;
   sni?: string;
 };
 export type NodeEditor = { edit: (n: EditableNode) => void };
@@ -189,7 +191,8 @@ export default function StudioNet({
   const grants = view && (
     <div className="sn-simple">
       <Typography.Text type="secondary">
-        每台服务器一个订阅链接，包含所有管理员的住宅线路和服务器直连节点。
+        每台服务器一个订阅链接。「StudioNet 手机管理」v1.0.9 及以上版本可同步 VLESS 和 SS
+        节点，旧版只同步 VLESS。
       </Typography.Text>
       <div className="sn-box">
         <label htmlFor="sn-name">
@@ -332,7 +335,7 @@ export default function StudioNet({
           <div className="sn-row" style={{ flexWrap: 'wrap' }}>
             {preview.map((n) => (
               <Tag key={n.node_id} color={n.health === 'ready' ? 'green' : 'default'}>
-                {n.name}
+                {n.name} · {n.protocol === 'ss' ? 'SS' : 'VLESS'}
                 {n.type === 'server_direct' ? ' · 直连' : ' · ' + countryName(n.country)}
                 {n.health === 'ready'
                   ? ''
@@ -536,7 +539,10 @@ export default function StudioNet({
             />
           ) : (
             <Typography.Text type="secondary">
-              修改将在软路由下次同步时生效。端口和连接凭据保持不变。
+              {line?.inbound === 'shadowsocks'
+                ? '「StudioNet 手机管理」v1.0.9 及以上版本将在下次同步时更新 SS 节点。'
+                : '修改将在软路由下次同步时生效。'}
+              端口和连接凭据保持不变。
             </Typography.Text>
           )}
           {line?.enabled ? (
@@ -546,7 +552,11 @@ export default function StudioNet({
           ) : (
             <Popconfirm
               title={'确认删除「' + line?.name + '」？'}
-              description="将移除节点及其专属配置，无法撤销。重建同名节点后，需在软路由重新绑定。"
+              description={
+                line?.inbound === 'shadowsocks'
+                  ? '删除后 SS 链接失效。重建同名节点后，需在软路由重新绑定。此操作无法撤销。'
+                  : '将移除节点及其专属配置，无法撤销。重建同名节点后，需在软路由重新绑定。'
+              }
               okText="确认删除"
               okButtonProps={{ danger: true }}
               cancelText="取消"

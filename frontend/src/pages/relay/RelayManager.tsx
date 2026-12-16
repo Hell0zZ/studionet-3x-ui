@@ -24,7 +24,6 @@ import {
   QrcodeOutlined,
 } from '@ant-design/icons';
 import { HttpUtil } from '@/utils';
-import LegacyShare from './LegacyShare';
 import CopyLink from './CopyLink';
 import { mixedLink, shareNode, type RelayNode } from './share';
 
@@ -99,8 +98,6 @@ export default function RelayManager({
   const [selected, setSelected] = useState<{
     label: string;
     copyOnly: boolean;
-    node?: string;
-    address: string;
     link: string;
     yaml?: string;
     http?: string;
@@ -147,7 +144,7 @@ export default function RelayManager({
           ),
       );
     },
-    [onEntry],
+    [onEntry, setApplying],
   );
   function check(action: 'check' | 'all', id?: string) {
     setChecking(true);
@@ -197,7 +194,7 @@ export default function RelayManager({
       }
       setBusy(false);
     },
-    [results],
+    [results, setError, setBusy],
   );
   useEffect(() => {
     // Skip transient mounts and ignore late status responses after leaving the list.
@@ -243,21 +240,21 @@ export default function RelayManager({
       return;
     }
     const data = res.obj;
-    const info = data.uuid
-      ? shareNode({ ...data, label: row.label, protocol: row.protocol }, server)
-      : { link: mixedLink(data, server), http: mixedLink(data, server, 'http') };
+    const info =
+      row.inbound === 'mixed'
+        ? { link: mixedLink(data, server), http: mixedLink(data, server, 'http') }
+        : shareNode({ ...data, label: row.label, protocol: row.protocol }, server);
     if (!info?.link) {
       setError('请检查服务器公网地址或节点凭据');
       return;
     }
     setSelected({
       ...info,
-      address: server,
-      node: data.uuid ? row.node_id : undefined,
       label: row.label,
       copyOnly: copy,
     });
   }
+  const search = query.trim().toLowerCase();
   return (
     <Card
       className="rl-manager"
@@ -327,16 +324,18 @@ export default function RelayManager({
         pagination={{ pageSize: 10, hideOnSinglePage: true }}
         locale={{ emptyText: '没有匹配的中转节点' }}
         dataSource={rows.filter((r) =>
-          [
-            r.label,
-            r.protocol === 'direct' ? '' : countryName(r.country),
-            r.port,
-            r.inbound,
-            names[r.protocol],
-          ]
-            .join(' ')
-            .toLowerCase()
-            .includes(query.trim().toLowerCase()),
+          search === 'ss'
+            ? r.inbound === 'shadowsocks'
+            : [
+                r.label,
+                r.protocol === 'direct' ? '' : countryName(r.country),
+                r.port,
+                r.inbound,
+                names[r.protocol],
+              ]
+                .join(' ')
+                .toLowerCase()
+                .includes(search),
         )}
         columns={[
           {
@@ -367,7 +366,17 @@ export default function RelayManager({
                 <Tag color="gold">待选择</Tag>
               ),
           },
-          { title: '入站', render: (_, r) => <Tag color="blue">{r.inbound.toUpperCase()}</Tag> },
+          {
+            title: '入站',
+            render: (_, r) =>
+              r.inbound === 'shadowsocks' ? (
+                <Tag color="purple" title="Shadowsocks · 仅 TCP">
+                  SS
+                </Tag>
+              ) : (
+                <Tag color="blue">{r.inbound.toUpperCase()}</Tag>
+              ),
+          },
           { title: '端口', dataIndex: 'port' },
           {
             title: '出站',
@@ -525,6 +534,7 @@ export default function RelayManager({
                   onClick={() =>
                     editor.current?.edit({
                       node_id: r.node_id,
+                      inbound: r.inbound,
                       sni: r.sni,
                       name: r.label,
                       country: r.country || '',
@@ -657,9 +667,6 @@ export default function RelayManager({
               >
                 下载 Clash YAML
               </Button>
-            )}
-            {selected.node && (
-              <LegacyShare node={selected.node} label={selected.label} address={selected.address} />
             )}
             <Typography.Text type="secondary">二维码和链接包含连接凭据，请勿公开。</Typography.Text>
           </Space>

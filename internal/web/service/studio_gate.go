@@ -15,12 +15,11 @@ import (
 )
 
 // Only the panel owns the public TCP listeners. Xray accepts the original
-// byte stream on private Unix sockets. Revocation closes both halves of
+// byte stream via Unix sockets (VLESS) or loopback TCP (SS). Revocation closes both halves of
 // every stream for one node without restarting any unrelated worker.
 type studioGate struct {
 	listener         net.Listener
-	legacy           net.Listener
-	socket           string
+	network, socket  string
 	mu               sync.Mutex
 	blocked, retired bool
 	active           map[net.Conn]bool
@@ -53,11 +52,8 @@ func (g *studioGate) release(c net.Conn) {
 	c.Close()
 }
 func (g *studioGate) serve() {
-	g.serveAt(g.listener, "unix", g.socket)
-}
-func (g *studioGate) serveAt(listener net.Listener, network, socket string) {
 	for {
-		c, e := listener.Accept()
+		c, e := g.listener.Accept()
 		if e != nil {
 			return
 		}
@@ -67,7 +63,7 @@ func (g *studioGate) serveAt(listener net.Listener, network, socket string) {
 		}
 		go func() {
 			defer g.release(c)
-			peer, e := net.DialTimeout(network, socket, 3*time.Second)
+			peer, e := net.DialTimeout(g.network, g.socket, 3*time.Second)
 			if e != nil {
 				return
 			}
@@ -100,9 +96,6 @@ func closeStudioGates() {
 func clearStudioGates() {
 	for id, g := range gates {
 		g.listener.Close()
-		if g.legacy != nil {
-			g.legacy.Close()
-		}
 		g.mu.Lock()
 		g.retired = true
 		g.mu.Unlock()
@@ -131,7 +124,7 @@ func prepareStudioGates(cfg *xray.Config) (err error) {
 		if in.StudioID == "" {
 			continue
 		}
-		if gateDir == "" {
+		if in.Protocol != "shadowsocks" && gateDir == "" {
 			gateDir, err = os.MkdirTemp("", "sn-gate-")
 			if err != nil {
 				return err
@@ -156,27 +149,30 @@ func prepareStudioGates(cfg *xray.Config) (err error) {
 		if e != nil {
 			return e
 		}
-		in.StudioSocket = gateDir + "/" + strconv.Itoa(i)
-		g := &studioGate{listener: l, socket: in.StudioSocket, blocked: line.PausedAt != "" || line.ResolverCountry == "CN", active: map[net.Conn]bool{}}
+		g := &studioGate{listener: l, blocked: line.PausedAt != "" || line.ResolverCountry == "CN", active: map[net.Conn]bool{}}
 		gates[in.StudioID] = g
-		go g.serve()
-		in.StudioSSPassword = ""
-		if ss := p.Legacy[in.StudioID]; ss.Port > 0 && ss.Password != "" {
-			if extra, e := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(ss.Port))); e == nil {
-				// Xray's SS handler only accepts TCP streams. Never bind the
-				// core port externally. All public streams go through the gate.
-				local, e := net.Listen("tcp4", "127.0.0.1:0")
-				if e != nil {
-					extra.Close()
-					continue
-				}
-				defer local.Close()
-				in.StudioSSPort = local.Addr().(*net.TCPAddr).Port
-				g.legacy = extra
-				in.StudioSSPassword = ss.Password
-				go g.serveAt(extra, "tcp4", local.Addr().String())
-			}
+	}
+	// Reserve all public ports before choosing private ones. Hold each private
+	// reservation until the config is complete so no two nodes share a port.
+	for i := range cfg.InboundConfigs {
+		in := &cfg.InboundConfigs[i]
+		if in.StudioID == "" {
+			continue
 		}
+		g := gates[in.StudioID]
+		if in.Protocol == "shadowsocks" {
+			// Xray's SS handler only supports TCP and UDP, not Unix sockets.
+			local, e := net.Listen("tcp4", "127.0.0.1:0")
+			if e != nil {
+				return e
+			}
+			defer local.Close()
+			g.network, g.socket = "tcp4", local.Addr().String()
+		} else {
+			g.network, g.socket = "unix", gateDir+"/"+strconv.Itoa(i)
+		}
+		in.StudioSocket = g.socket
+		go g.serve()
 	}
 	return nil
 }
@@ -205,7 +201,7 @@ func studioProbeBridge(ctx context.Context, id string) (int, func(), error) {
 				defer c.Close()
 				stop := context.AfterFunc(ctx, func() { c.Close() })
 				defer stop()
-				peer, e := new(net.Dialer).DialContext(ctx, "unix", g.socket)
+				peer, e := new(net.Dialer).DialContext(ctx, g.network, g.socket)
 				if e != nil {
 					return
 				}

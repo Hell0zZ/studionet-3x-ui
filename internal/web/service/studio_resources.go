@@ -362,13 +362,14 @@ func protectStudio(cfg *xray.Config) error {
 	type owner struct {
 		model.StudioBinding
 		CurrentTag string
+		Protocol   string
 		Owner      int
 		Port       int
 		Enable     bool
 	}
 	var owners []owner
 	if err := studioDB().Table("studio_bindings AS b").
-		Select("b.*, i.tag AS current_tag, i.user_id AS owner, i.port, i.enable").
+		Select("b.*, i.tag AS current_tag, i.user_id AS owner, i.port, i.enable, i.protocol").
 		Joins("LEFT JOIN inbounds AS i ON i.id = b.inbound AND i.node_id IS NULL").
 		Scan(&owners).Error; err != nil {
 		return err
@@ -412,7 +413,7 @@ func protectStudio(cfg *xray.Config) error {
 		}
 		b, ok := owned[in.Tag]
 		if !ok {
-			if in.Protocol == string(model.VLESS) {
+			if in.Protocol == string(model.VLESS) || in.Protocol == string(model.Shadowsocks) {
 				var settings struct{ Clients []struct{ Email string } }
 				_ = json.Unmarshal(in.Settings, &settings)
 				for _, c := range settings.Clients {
@@ -423,8 +424,18 @@ func protectStudio(cfg *xray.Config) error {
 			}
 			return false
 		}
-		if in.Port != b.Port || in.Protocol != string(model.VLESS) || !routes.validBinding(b.StudioBinding) {
+		if in.Port != b.Port || in.Protocol != b.Protocol || (in.Protocol != string(model.VLESS) && in.Protocol != string(model.Shadowsocks)) || !routes.validBinding(b.StudioBinding) {
 			return true
+		}
+		if in.Protocol == string(model.Shadowsocks) {
+			// Never emit a server password fallback or a second user for a managed node.
+			var ss struct {
+				Method, Password, Network string
+				Clients                   []struct{ Email, Method, Password string }
+			}
+			if json.Unmarshal(in.Settings, &ss) != nil || ss.Method != relaySSMethod || ss.Network != "tcp" || ss.Password != "" || len(ss.Clients) != 1 || ss.Clients[0].Email != b.Email || ss.Clients[0].Password == "" || ss.Clients[0].Method != ss.Method {
+				return true
+			}
 		}
 		tags = append(tags, in.Tag)
 		return false

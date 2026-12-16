@@ -2,11 +2,10 @@ export type RelayNode = {
   label: string;
   protocol: string;
   port: number;
-  uuid: string;
-  publicKey: string;
-  shortId: string;
-  sni: string;
-};
+} & (
+  | { uuid: string; publicKey: string; shortId: string; sni: string }
+  | { method: string; password: string }
+);
 
 export function shareHost(address: string) {
   const server = address.trim().replace(/^\[|\]$/g, '');
@@ -20,6 +19,12 @@ export function shareHost(address: string) {
   return { host, server };
 }
 export function shareNode(node: RelayNode, address: string) {
+  if ('method' in node) {
+    return node.method === 'aes-128-gcm'
+      ? shareSS(node.label, address, node.port, node.password)
+      : null;
+  }
+  if (!node.uuid) return null;
   const addr = shareHost(address);
   if (!addr) return null;
   const { host, server } = addr;

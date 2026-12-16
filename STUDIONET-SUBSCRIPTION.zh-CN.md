@@ -6,7 +6,16 @@
 
 1. 使用 URL 解析器，允许 HTTP 或 HTTPS、无用户信息、无查询字符串、路径以 /studionet/v1/nodes 结束。保留面板基础路径。片段必须完整匹配 `^#token=([A-Z2-7]{52})$`。禁止将整条链接写入日志。
 2. 提取令牌，清除 URL 片段。向剩余地址发 GET，设置 `Authorization: Bearer <token>`。HTTPS 严格验证证书，HTTP 明文传输密码和令牌，不得自动降级。禁止重定向和 URL 查询参数传密。响应 JSON 禁止缓存。直接在浏览器打开链接不会附带认证头。旧版双字段配置仍按原方式请求。
-3. 每台服务器一条共享订阅链接，包含本机全部受管节点和服务器直连。所有软路由使用同一条链接。添加第二台服务器时另粘贴一次，分别刷新。首次由主管理员在「一键中转 → 订阅管理」填写本服务器名称，自动识别公网 IP，必要时手动修改。以后可重复复制，修改名称不改变链接。重置链接会影响使用它的所有设备。旧版独立授权继续有效，范围不扩大，可在高级设置移除。重置或移除不吊销已下载的 VLESS 凭据。
+3. 每台服务器一条共享订阅链接，按插件支持的协议返回本机受管节点，包括相应的服务器直连。所有软路由使用同一条链接。添加第二台服务器时另粘贴一次，分别刷新。首次由主管理员在「一键中转 → 订阅管理」填写本服务器名称，自动识别公网 IP，必要时手动修改。以后可重复复制，修改名称不改变链接。重置链接会影响使用它的所有设备。旧版独立授权继续有效，范围不扩大，可在高级设置移除。重置或移除不吊销已下载的 VLESS 凭据。
+
+## 独立 Shadowsocks 节点
+
+每个节点仅有一个入站协议。服务器端新建中转时，入站参数 `inbound` 可选 `vless`（默认）或 `shadowsocks`。节点列表中的 `inbound` 与出站字段 `protocol` 分开。软路由不需要第二个链接。
+
+- StudioNet 手机管理 v1.0.9 起，在订阅 GET 请求中附带 `X-StudioNet-Protocols: vless,ss`。服务器在原授权范围内额外返回独立 SS 节点。旧版不发该头或未声明 `ss`，只收到 VLESS。反向代理须透传此头和 Authorization，并禁用订阅缓存。
+- 旧版 VLESS 节点不带顶层 `protocol`。SS 节点始终带顶层 `"protocol":"ss"`。两种节点均保留相同的名称、国家、类型、健康状态、DNS 和绑定字段。仅在启用且 `health=ready` 时发送连接凭据。禁用、暂停和异常时省略整个 `connection`，保留原绑定，禁止自动切换其他出口。
+- SS 的 `connection` 包含 `server`、`port`、`protocol="ss"`、`transport="tcp"`、`cipher="aes-128-gcm"`、`password`（26 位大写 Base32，字符为 A–Z 和 2–7）和 `udp=false`。其中 password 只用于 SS 入站。不下发上游代理凭据、UUID、REALITY 参数或 flow。禁止将完整快照、密码和订阅链接写入日志。
+- 管理员预览同时展示两种节点，省略所有连接凭据。每次按实际返回的节点计算 revision。旧版插件在仅有 SS 节点时收到完整空数组。
 
 ## 软路由展示约定
 
@@ -24,7 +33,7 @@ health=ready 表示已启用且入站、出站、运行配置满足发布条件�
 
 ## 完整快照
 
-见 [正常](examples/studionet/ok.json)、[停用](examples/studionet/disabled.json)、[清空](examples/studionet/empty.json)。示例均为虚构数据，时间固定。除 connection、resolver_country、paused_at、block_reason 外下列字段必填，不使用 null。
+见 [正常](examples/studionet/ok.json)、[停用](examples/studionet/disabled.json)、[清空](examples/studionet/empty.json)。示例均为虚构数据，时间固定。除节点顶层 protocol、connection、resolver_country、paused_at、block_reason 外下列字段必填，不使用 null。
 
 - schema_version 为整数 1，complete 必须为布尔 true。server_id 和 node_id 为 UUID 字符串，用二者联合绑定。revision 为 [server_name, nodes] 紧凑 JSON 的 SHA256 十六进制字符串，仅判等。generated_at 和 expires_at 为 UTC RFC3339 字符串，有效期 30 分钟。nodes 为数组，ID 不得重复。
 - name、type（residential 或 server_direct）、country（两位大写国家代码）、exit_ip、checked_at、health 均为字符串。未知国家、出口或未测时间用空串。enabled 为管理开关布尔值。仅 enabled 且 health 为 ready 才允许连接。其他状态如 applying、pending、disabled、offline、failed、changed、unknown、stale 均须阻断且无 connection。
@@ -32,7 +41,7 @@ health=ready 表示已启用且入站、出站、运行配置满足发布条件�
 - 可选的 resolver_country 表示最近一次检测到的 DNS 解析器国家，缺失表示未知。不要用它覆盖 country。公共 DNS 的实际服务地点可能不同。有效的 CN 结果会立即暂停该节点，其他地区不符仅提醒。
 - RC8 增加 health=paused、block_reason=dns_cn 和 UTC 时间 paused_at。保持原 node_id 和 enabled，不下发 connection。过期、未知及检测失败不会清除已有暂停标记。其他不可用状态优先于 paused。服务端独立阻断，恢复后软路由要等下一次成功同步才会收到连接。
 - dns 为对象，provider 为 quad9、google 或 cloudflare，strict 为布尔值。客户端为每个节点独立建立 DoH 和缓存，分别指定 dns.quad9.net/9.9.9.9、dns.google/8.8.8.8、cloudflare-dns.com/1.1.1.1。使用 HTTPS 443 /dns-query，经同一节点 TCP 连接指定 IP，以域名校验证书，禁止系统解析和其他线路兜底。接管设备 TCP/UDP 53 后转换为 DoH。禁用未接管 IPv6 和 UDP，应用自带加密 DNS 需客户端策略另行限制。服务端无法单独保证手机 DNS。
-- connection 对象仅 ready 时必填。server 为公网入口主机名或裸 IP，port 为整数 1–65535，uuid、sni、public_key、short_id、protocol、transport、security、flow、fingerprint 均为非空字符串，固定值见示例。udp 为 false。server_direct 仍需连接远端，绝不映射本地 DIRECT。
+- connection 对象仅 ready 时必填。server 为公网入口主机名或裸 IP，port 为整数 1–65535。SS 使用上文规定的字段。VLESS 的 uuid、sni、public_key、short_id、protocol、transport、security、flow、fingerprint 均为非空字符串，固定值见示例。udp 为 false。server_direct 仍需连接远端，绝不映射本地 DIRECT。
 
 ## 同步约定
 
