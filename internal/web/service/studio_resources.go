@@ -245,7 +245,7 @@ func validateStudioTemplate(tx *gorm.DB, raw string) error {
 	return nil
 }
 
-func bindStudio(tx *gorm.DB, in model.Inbound, email, raw, country, provider string) error {
+func bindStudio(tx *gorm.DB, in model.Inbound, email, raw string, r RelayRequest) error {
 	b := model.StudioBinding{Inbound: in.Id, Tag: in.Tag, Email: email, Node: uuid.NewString()}
 	var cfg struct{ Outbounds []json.RawMessage }
 	if json.Unmarshal([]byte(raw), &cfg) != nil {
@@ -270,7 +270,13 @@ func bindStudio(tx *gorm.DB, in model.Inbound, email, raw, country, provider str
 	if err != nil {
 		return err
 	}
-	p.Lines[b.Node] = &StudioLine{ID: b.Node, Country: country, RelayProvider: provider}
+	line := &StudioLine{ID: b.Node, Country: r.Country, RelayProvider: r.Provider}
+	if r.providerSession(line) != "" {
+		if preview, ok := r.royalPreview(in.UserId); ok {
+			line.recordExit(preview.ip, b.OutboundHash, preview.start)
+		}
+	}
+	p.Lines[b.Node] = line
 	return saveProfile(tx, in.UserId, p)
 }
 

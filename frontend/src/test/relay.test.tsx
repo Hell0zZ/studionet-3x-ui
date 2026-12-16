@@ -608,6 +608,113 @@ it('shows the DNS pause reason and keeps manual retest available', async () => {
   get.mockRestore();
 });
 
+it('shows only explicitly configured IPRoyal lifetimes from real-world curl syntax', async () => {
+  const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(false));
+  renderWithProviders(<RelayPage />);
+  const paste = (lifetime: string, host = 'geo.iproyal.com') => {
+    fireEvent.paste(screen.getByLabelText('快速导入'), {
+      clipboardData: {
+        getData: () =>
+          'curl -v -x socks5://sample:fake_country-my_session-7Demo7QA' +
+          lifetime +
+          '_streaming-1@' +
+          host +
+          ':12321 -L https://ipv4.icanhazip.com',
+      },
+    });
+  };
+  try {
+    for (const minutes of [1, 15, 30, 59]) {
+      paste('_lifetime-' + minutes + 'm');
+      await screen.findByText('设定时长 ' + minutes + ' 分钟');
+    }
+    for (const duration of [
+      '',
+      '_lifetime-0m',
+      '_lifetime-60m',
+      '_lifetime-3h',
+      '_lifetime-30min',
+      '_lifetime-5m_lifetime-9m',
+    ]) {
+      paste(duration);
+      await waitFor(() => expect(screen.queryByText(/设定时长/)).toBeNull());
+    }
+    paste('_lifetime-15m', 'example.org');
+    expect(screen.queryByText(/设定时长/)).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+  } finally {
+    post.mockRestore();
+  }
+});
+
+it('runs IPRoyal timers from server deadlines, with no timer for other providers, missing IPs or missing deadlines', async () => {
+  const serverTime = Date.parse('2026-12-16T07:00:00Z');
+  const browserTime = serverTime + 5 * 3600000;
+  const expires = serverTime + 15 * 60000;
+  const rows = ['short', 'long', 'generic', 'no-ip', 'no-deadline'].map((name, i) => ({
+    ...sampleRow,
+    id: i + 1,
+    label: name,
+    node_id: name,
+    royal_session: name === 'generic' ? undefined : 'Session' + i,
+  }));
+  const nodes = rows.map((r, i) => ({
+    node_id: r.node_id,
+    health: 'ready',
+    exit_ip: r.label === 'no-ip' ? '' : '192.0.2.' + (i + 1),
+    royal_minutes: i === 1 ? 59 : 15,
+    royal_expires_at:
+      r.label === 'no-deadline' ? undefined : i === 1 ? serverTime + 59 * 60000 : expires,
+  }));
+  const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', rows));
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(new Msg(true, '', { Nodes: nodes, server_time: serverTime }))
+    .mockResolvedValueOnce(new Msg(true, '', { Nodes: nodes, server_time: serverTime + 3200 }));
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(browserTime);
+  try {
+    renderWithProviders(<RelayPage />);
+    await act(async () => {
+      fireEvent.click(screen.getByText('节点管理'));
+    });
+    const timers = () => screen.getAllByRole('timer').map((t) => t.textContent);
+    expect(timers()).toEqual(['15:00', '59:00']);
+    const link = screen.getByText('192.0.2.1 ↗').closest('a')!;
+    expect(link.href).toBe('https://www.ip2location.com/192.0.2.1');
+    expect(link.nextElementSibling?.getAttribute('title')).toMatch(/预计.*15 分钟.*提前变化/);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3200);
+    });
+    expect(timers()).toEqual(['14:57', '58:57']);
+    expect(post).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^刷\s*新$/ }));
+    });
+    expect(timers()).toEqual(['14:57', '58:57']);
+    await act(async () => {
+      vi.setSystemTime(browserTime + 15 * 60000 - 1);
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(timers()).toEqual(['00:01', '44:01']);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(timers()).toEqual(['00:00', '44:00']);
+    expect(screen.getByTitle('预计已到期，可检测当前 IP')).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(timers()).toEqual(['00:00', '43:57']);
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+    get.mockRestore();
+    post.mockRestore();
+  }
+});
+
 it('tests an IPRoyal session before replacing it, keeps settings and shows zero scores', async () => {
   const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true));
   renderWithProviders(<RelayPage />);
@@ -639,6 +746,11 @@ it('tests an IPRoyal session before replacing it, keeps settings and shows zero 
   );
   expect(request.password).not.toBe(password);
   expect(screen.getByDisplayValue(request.password).getAttribute('type')).toBe('password');
+  fireEvent.change(screen.getByDisplayValue(request.password), {
+    target: { value: request.password.replace('_lifetime-30m', '_lifetime-15m') },
+  });
+  await screen.findByText('设定时长 15 分钟');
+  expect(screen.queryByText('Kuala Lumpur')).toBeNull();
   post.mockRestore();
 });
 
@@ -714,6 +826,8 @@ it.each([
       ResolverCountry: 'TH',
       checked_at: '2026-01-01T00:00:00Z',
       Millis: 201,
+      royal_minutes: 30,
+      royal_expires_at: Date.now() + 30 * 60000,
     };
     const unchanged = {
       ...previous,
@@ -742,6 +856,7 @@ it.each([
           ...previous,
           exit_ip: ip,
           Resolver: '198.51.100.7',
+          royal_expires_at: Date.now() + 15 * 60000,
           Millis: 307,
           checked_at: '2026-01-01T00:01:00Z',
         };
@@ -763,6 +878,7 @@ it.each([
       expect(screen.getByText('IPRoyal · ' + (next || row.royal_session))).toBeTruthy();
       expect(!!screen.queryByText('198.51.100.1')).toBe(reuseDNS);
       expect(!!screen.queryByText('201 ms')).toBe(reuseDNS);
+      expect(!!screen.queryByRole('timer', { hidden: true })).toBe(reuseDNS);
       expect(!!screen.queryByText('已测 IP · 待检 DNS')).toBe(!reuseDNS);
       expect(screen.getByText('192.0.2.9 ↗').closest('a')?.href).toBe(
         'https://www.ip2location.com/192.0.2.9',
@@ -781,6 +897,7 @@ it.each([
       );
       release();
       await screen.findByText('198.51.100.7');
+      expect(screen.getByRole('timer', { hidden: true }).textContent).toMatch(/^(15:00|14:59)$/);
       expect(screen.getByText(ip + ' ↗').closest('a')?.href).toBe(lookup);
       expect(get).toHaveBeenCalledTimes(2);
     } finally {

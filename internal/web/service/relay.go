@@ -298,7 +298,7 @@ func (r RelayRequest) Create(userID int, apply func() error) (*RelayResult, erro
 			if e = new(ClientService).SyncInbound(tx, in.Id, []model.Client{client}); e != nil {
 				return e
 			}
-			if e = bindStudio(tx, in, client.Email, next, r.Country, r.Provider); e != nil {
+			if e = bindStudio(tx, in, client.Email, next, r); e != nil {
 				return e
 			}
 			if e = validateStudioTemplate(tx, next); e != nil {

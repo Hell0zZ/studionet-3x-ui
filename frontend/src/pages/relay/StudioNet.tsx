@@ -24,6 +24,8 @@ export type NodeInfo = {
   paused_at?: string;
   country: string;
   exit_ip: string;
+  royal_minutes?: number;
+  royal_expires_at?: number;
   checked_at: string;
   dns: DNS;
   Checking: boolean;

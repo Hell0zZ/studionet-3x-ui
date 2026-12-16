@@ -1,0 +1,100 @@
+package service
+
+import (
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+var royalLifetime = regexp.MustCompile(`_lifetime-([1-9]|[1-5][0-9])m(_|$)`)
+
+func (r RelayRequest) royalMinutes() int {
+	if r.RoyalSession() == "" || strings.Count(r.Password, "_lifetime-") != 1 {
+		return 0
+	}
+	match := royalLifetime.FindStringSubmatch(r.Password)
+	if match == nil {
+		return 0
+	}
+	minutes, _ := strconv.Atoi(match[1])
+	return minutes
+}
+
+// The proxy does not report the lease start. Keep our first observation
+// for this upstream and IP, independently of subsequent DNS checks.
+func (l *StudioLine) royalStart(ip, hash string) int64 {
+	if hash == "" || (l.LastExitHash != "" && l.LastExitHash != hash) {
+		return 0
+	}
+	if l.LastExit == ip && l.LastExitHash == hash && l.RoyalStartedAt > 0 {
+		return l.RoyalStartedAt
+	}
+	// Before countdowns, the last full measurement was the only timestamp.
+	if l.IP == ip {
+		if checked, err := time.Parse(time.RFC3339, l.Checked); err == nil {
+			return checked.UnixMilli() - int64(l.Millis)
+		}
+	}
+	return 0
+}
+
+func (l *StudioLine) recordExit(ip, hash string, started int64) {
+	start := l.royalStart(ip, hash)
+	if hash != "" && start == 0 {
+		start = started
+	}
+	l.RoyalStartedAt = start
+	l.LastExit, l.LastExitHash = ip, hash
+}
+
+// Testing a candidate on the create form already uses the session. Bridge
+// the short gap until save without storing credentials or trusting client time.
+type royalPreview struct {
+	ip             string
+	start, expires int64
+}
+
+var royalPreviews = struct {
+	sync.Mutex
+	byKey map[string]royalPreview
+}{byKey: make(map[string]royalPreview)}
+
+func (r RelayRequest) previewKey(owner int) string {
+	return digest(strings.Join([]string{strconv.Itoa(owner), r.Protocol, r.Username, r.Password}, "\x00"))
+}
+
+func (r RelayRequest) RememberRoyalPreview(owner int, ip string, at time.Time) {
+	minutes := r.royalMinutes()
+	if minutes == 0 || owner <= 0 || ip == "" {
+		return
+	}
+	key := r.previewKey(owner)
+	start := at.UnixMilli()
+	royalPreviews.Lock()
+	defer royalPreviews.Unlock()
+	for k, v := range royalPreviews.byKey {
+		if v.expires <= start {
+			delete(royalPreviews.byKey, k)
+		}
+	}
+	prev, ok := royalPreviews.byKey[key]
+	if ok && (prev.ip == ip || prev.start > start) {
+		return
+	}
+	if !ok && len(royalPreviews.byKey) >= 256 {
+		for k := range royalPreviews.byKey {
+			delete(royalPreviews.byKey, k)
+			break
+		}
+	}
+	royalPreviews.byKey[key] = royalPreview{ip, start, at.Add(time.Duration(minutes) * time.Minute).UnixMilli()}
+}
+
+func (r RelayRequest) royalPreview(owner int) (royalPreview, bool) {
+	royalPreviews.Lock()
+	defer royalPreviews.Unlock()
+	v, ok := royalPreviews.byKey[r.previewKey(owner)]
+	return v, ok && v.expires > time.Now().UnixMilli()
+}

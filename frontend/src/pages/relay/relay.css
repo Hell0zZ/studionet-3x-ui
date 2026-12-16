@@ -379,6 +379,34 @@
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+.rl-ip-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 7px;
+}
+.rl-royal-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  color: var(--rl-blue);
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  font:
+    12px/1.5 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.rl-royal-clock[data-expired='true'] {
+  color: #995700;
+}
+.relay-shell.is-dark .rl-royal-clock[data-expired='true'] {
+  color: #ffcf66;
+}
 .rl-table .ant-btn {
   padding-inline: 10px;
 }

@@ -1,4 +1,4 @@
-import { randomSession } from './Royal';
+import { randomSession, RoyalCountdown } from './Royal';
 import { countryName } from './countries';
 import StudioNet, { type NodeEditor, type NodeInfo, health } from './StudioNet';
 import { useCallback, useEffect, useState, useRef } from 'react';
@@ -89,6 +89,7 @@ export default function RelayManager({
         return new Map(current).set(row.node_id, {
           ...previous,
           exit_ip: ip,
+          royal_expires_at: undefined,
           checked_at: '',
           Resolver: '',
           ResolverCountry: '',
@@ -121,6 +122,7 @@ export default function RelayManager({
     http?: string;
   } | null>(null);
   const [checks, setChecks] = useState<Map<string, NodeInfo>>(new Map());
+  const [serverOffset, setServerOffset] = useState(0);
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState('');
   const [running, setRunning] = useState<boolean>();
@@ -130,11 +132,12 @@ export default function RelayManager({
   const results = useCallback(
     async (Action = '', ID?: string) => {
       const request = ++sequence.current;
-      const res = await HttpUtil.post<{ Nodes: NodeInfo[]; Entry?: string; Running?: boolean }>(
-        '/panel/api/xray/studio',
-        ID ? { Action, ID } : { Action },
-        { silent: true },
-      );
+      const res = await HttpUtil.post<{
+        Nodes: NodeInfo[];
+        Entry?: string;
+        Running?: boolean;
+        server_time?: number;
+      }>('/panel/api/xray/studio', ID ? { Action, ID } : { Action }, { silent: true });
       if (request !== sequence.current) return;
       setChecking(false);
       if (!res.success || !Array.isArray(res.obj?.Nodes)) {
@@ -144,6 +147,7 @@ export default function RelayManager({
       setCheckError('');
       if (res.obj.Entry) onEntry(res.obj.Entry);
       setRunning(res.obj.Running);
+      setServerOffset(res.obj.server_time ? res.obj.server_time - Date.now() : 0);
       const nodes = new Map(res.obj.Nodes.map((n) => [n.node_id, n]));
       setChecks(nodes);
       // Only a matching runtime state confirms an enable/disable request.
@@ -412,8 +416,8 @@ export default function RelayManager({
               const region = n?.ResolverCountry || n?.resolver_country;
               return (
                 <div className="rl-result">
-                  <span>
-                    出口 IP　
+                  <span className="rl-ip-line">
+                    出口 IP
                     {n?.exit_ip ? (
                       <a
                         target="_blank"
@@ -425,6 +429,15 @@ export default function RelayManager({
                     ) : (
                       '—'
                     )}
+                    {r.royal_session &&
+                    n?.exit_ip &&
+                    n.royal_expires_at &&
+                    n.royal_expires_at > 0 ? (
+                      <RoyalCountdown
+                        deadline={n.royal_expires_at - serverOffset}
+                        minutes={n.royal_minutes}
+                      />
+                    ) : null}
                   </span>
                   <Typography.Text type="secondary">
                     实测 DNS 地区　

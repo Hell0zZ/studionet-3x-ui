@@ -1,3 +1,4 @@
+import { ClockCircleOutlined } from '@ant-design/icons';
 import { Alert, Button, Form, Space, Descriptions, Typography } from 'antd';
 import { useState, useEffect, useRef } from 'react';
 import { HttpUtil } from '@/utils';
@@ -38,6 +39,48 @@ export function randomSession() {
   return id;
 }
 
+// The server supplies an absolute expiry. Only the visible countdown ticks, never the table.
+export function RoyalCountdown({ deadline, minutes }: { deadline: number; minutes?: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    let timer: number | undefined;
+    function tick() {
+      window.clearTimeout(timer);
+      if (document.hidden) return;
+      const time = Date.now();
+      setNow(time);
+      const left = deadline - time;
+      if (left > 0) timer = window.setTimeout(tick, left % 1000 || 1000);
+    }
+    tick();
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, [deadline]);
+  const left = Math.max(0, Math.ceil((deadline - now) / 1000));
+  const value =
+    String(Math.floor(left / 60)).padStart(2, '0') + ':' + String(left % 60).padStart(2, '0');
+  const hint = left
+    ? '预计剩余时间' +
+      (minutes ? '（会话时长 ' + minutes + ' 分钟）' : '') +
+      '，实际 IP 可能提前变化'
+    : '预计已到期，可检测当前 IP';
+  return (
+    <span
+      className="rl-royal-clock"
+      role="timer"
+      data-expired={!left}
+      title={hint}
+      aria-label={hint + '，' + value}
+    >
+      <ClockCircleOutlined aria-hidden />
+      {value}
+    </span>
+  );
+}
+
 export default function Royal({ lock }: { lock: (v: boolean) => void }) {
   const form = Form.useFormInstance();
   const password: string = Form.useWatch('password', form) ?? '';
@@ -46,21 +89,26 @@ export default function Royal({ lock }: { lock: (v: boolean) => void }) {
   const username = Form.useWatch('username', form);
   const protocol = Form.useWatch('protocol', form);
   const session = /_session-([A-Za-z0-9]{8})(?=_|$)/.exec(password)?.[1];
-  const [result, setResult] = useState<{ password: string; info: Info }>();
-  const [error, setError] = useState('');
+  const input = { host, port, protocol, username, password };
+  const [result, setResult] = useState<{ input: typeof input; info?: Info; error?: string }>();
   const [pending, setPending] = useState('');
   const seq = useRef(0);
   useEffect(() => {
-    setResult(undefined);
-    setError('');
+    const request = seq;
     return () => {
-      seq.current++;
+      request.current++;
     };
-  }, [host, port, protocol, username]);
-  useEffect(() => {
-    setError('');
-    setResult((r) => (r?.password === password ? r : undefined));
-  }, [password]);
+  }, [host, port, protocol, username, password]);
+  // A newly pasted session or lifetime must never show the previous probe.
+  if (
+    result &&
+    (result.input.password !== password ||
+      result.input.host !== host ||
+      result.input.port !== port ||
+      result.input.protocol !== protocol ||
+      result.input.username !== username)
+  )
+    setResult(undefined);
   if (
     host?.toLowerCase() !== 'geo.iproyal.com' ||
     Number(port) !== 12321 ||
@@ -68,7 +116,11 @@ export default function Royal({ lock }: { lock: (v: boolean) => void }) {
     password.split('_session-').length !== 2
   )
     return null;
-  const info = result?.password === password ? result.info : undefined;
+  const lifetime =
+    password.split('_lifetime-').length === 2
+      ? /_lifetime-([1-9]|[1-5][0-9])m(?=_|$)/.exec(password)?.[1]
+      : undefined;
+  const { info, error } = result ?? {};
   async function check(change: boolean) {
     if (pending) return;
     const id = ++seq.current;
@@ -77,25 +129,25 @@ export default function Royal({ lock }: { lock: (v: boolean) => void }) {
       : password;
     setPending(change ? 'change' : 'test');
     lock(true);
-    setError('');
+    setResult(undefined);
     try {
       const msg = await HttpUtil.post<Info>(
         '/panel/api/xray/relay/iproyal',
-        { host, port, protocol, username, password: candidate },
+        { ...input, password: candidate },
         { silent: true },
       );
       if (seq.current !== id || form.getFieldValue('password') !== password) return;
       if (!msg.success || !msg.obj?.ip) {
-        setError('检测失败，未更换会话。请检查代理账号和连接。');
+        setResult({ input, error: '检测失败，未更换会话。请检查代理账号和连接。' });
         return;
       }
       if (change) {
         form.resetFields(['password']);
         form.setFieldValue('password', candidate);
       }
-      setResult({ password: candidate, info: msg.obj });
+      setResult({ input: { ...input, password: candidate }, info: msg.obj });
     } catch {
-      setError('检测失败，请稍后再试。');
+      if (seq.current === id) setResult({ input, error: '检测失败，请稍后再试。' });
     } finally {
       lock(false);
       setPending('');
@@ -108,6 +160,11 @@ export default function Royal({ lock }: { lock: (v: boolean) => void }) {
         <Space wrap>
           <Typography.Text strong>IPRoyal 动态住宅</Typography.Text>
           <Typography.Text type="secondary">当前会话 {session}</Typography.Text>
+          {lifetime && (
+            <Typography.Text type="secondary">
+              <ClockCircleOutlined aria-hidden /> 设定时长 {lifetime} 分钟
+            </Typography.Text>
+          )}
         </Space>
         <Space wrap>
           <Button

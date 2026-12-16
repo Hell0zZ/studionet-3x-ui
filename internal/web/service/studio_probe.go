@@ -194,6 +194,8 @@ func probeEndpoints(ctx context.Context, c *http.Client, n studioItem, o *Observ
 
 // Keep intermediate failures private until the manual check finishes.
 func retryStudioProbe(ctx context.Context, n studioItem, probe func(context.Context, studioItem) Observation) (result Observation) {
+	var exit string
+	var first int64
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
 			select {
@@ -206,8 +208,16 @@ func retryStudioProbe(ctx context.Context, n studioItem, probe func(context.Cont
 			return result
 		}
 		child, cancel := context.WithTimeout(ctx, 22*time.Second)
+		start := time.Now().UnixMilli()
 		result = probe(child, n)
 		cancel()
+		// DNS retries can take tens of seconds after the proxy was already used.
+		if n.royalHash != "" && result.IP != "" {
+			if exit != result.IP {
+				exit, first = result.IP, start
+			}
+			result.exitStartedAt = first
+		}
 		if result.ResolverCountry == "CN" || result.Failure == "" {
 			break
 		}
@@ -303,8 +313,11 @@ func storeObservation(owner int, n studioItem, o Observation) error {
 			return errStudio
 		}
 		if net.ParseIP(o.IP) != nil {
-			l.LastExit = o.IP
-			l.LastExitHash = n.royalHash
+			start := o.exitStartedAt
+			if start == 0 {
+				start = time.Now().UnixMilli() - int64(o.Millis)
+			}
+			l.recordExit(o.IP, n.royalHash, start)
 		}
 		if net.ParseIP(o.Resolver) != nil {
 			if o.ResolverCountry == "CN" {

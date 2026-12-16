@@ -56,11 +56,16 @@ func (a *XraySettingController) iproyal(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	var r service.RelayRequest
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8192)
-	if session.GetLoginUser(c) == nil || c.ShouldBind(&r) != nil || royalProxy(r) == nil {
+	user := session.GetLoginUser(c)
+	if user == nil || c.ShouldBind(&r) != nil || royalProxy(r) == nil {
 		jsonObj(c, nil, errors.New("请检查 IPRoyal 地址、端口和会话"))
 		return
 	}
+	start := time.Now()
 	info, err := royalLookup(c.Request.Context(), r)
+	if ip, ok := info["ip"].(string); ok && err == nil {
+		r.RememberRoyalPreview(user.Id, ip, start)
+	}
 	jsonObj(c, info, err)
 }
 

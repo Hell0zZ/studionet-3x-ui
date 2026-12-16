@@ -30,18 +30,20 @@ type Policy struct {
 	Strict   bool   `json:"strict"`
 }
 type Observation struct {
+	exitStartedAt                                                          int64  // Local probe timing, persisted separately from DNS results.
 	Country                                                                string `json:"observed_country"`
 	IP, Resolver, ResolverCountry, Evidence, Failure, Checked, Fingerprint string
 	Millis                                                                 int
 }
 type StudioLine struct {
-	RelayProvider string `json:",omitempty"`
-	ID, Country   string
-	PausedAt      string
-	LastExit      string
-	LastExitHash  string `json:",omitempty"`
-	Override      *Policy
-	Generation    uint64
+	RelayProvider  string `json:",omitempty"`
+	ID, Country    string
+	PausedAt       string
+	LastExit       string
+	LastExitHash   string `json:",omitempty"`
+	RoyalStartedAt int64  `json:",omitempty"`
+	Override       *Policy
+	Generation     uint64
 	Observation
 }
 
@@ -102,6 +104,8 @@ type studioRow struct {
 }
 type studioItem struct {
 	studioRow
+	RoyalMinutes                                 int   `json:"royal_minutes,omitempty"`
+	RoyalExpiresAt                               int64 `json:"royal_expires_at,omitempty"`
 	InboundID                                    int
 	Failure, Resolver, ResolverCountry, Evidence string
 	Millis                                       int
@@ -114,6 +118,7 @@ type studioItem struct {
 	inbound                                      model.Protocol
 }
 type studioView struct {
+	ServerTime                       int64 `json:"server_time"`
 	Server, Entry, Token, ServerName string
 	Running                          bool
 	Policies                         map[string]Policy
@@ -322,8 +327,9 @@ func (p profile) studioItems(db *gorm.DB, rows []model.Inbound, running bool) ([
 		// A successful IPRoyal lookup is independent of the full DNS check.
 		// Never reuse an address from a different upstream/session.
 		validBinding := routes.validBinding(b)
-		if validBinding && b.OutboundHash != "" && routes.relayRequest(target).providerSession(l) != "" {
+		if req := routes.relayRequest(target); validBinding && b.OutboundHash != "" && req.providerSession(l) != "" {
 			n.royalHash = b.OutboundHash
+			n.RoyalMinutes = req.royalMinutes()
 			if l.LastExitHash == n.royalHash && net.ParseIP(l.LastExit) != nil {
 				n.IP = l.LastExit
 			}
@@ -356,6 +362,11 @@ func (p profile) studioItems(db *gorm.DB, rows []model.Inbound, running bool) ([
 						n.ResolverCountry = l.ResolverCountry
 					}
 				}
+			}
+		}
+		if n.RoyalMinutes > 0 && n.IP != "" {
+			if start := l.royalStart(n.IP, n.royalHash); start > 0 {
+				n.RoyalExpiresAt = start + int64(n.RoyalMinutes)*time.Minute.Milliseconds()
 			}
 		}
 		invalidPolicy := providers[n.DNS.Provider] == ""
@@ -653,6 +664,7 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 		InvalidateSubData()
 		InvalidateAllInboundMeta()
 	}
+	v.ServerTime = time.Now().UnixMilli()
 	return v, nil
 }
 

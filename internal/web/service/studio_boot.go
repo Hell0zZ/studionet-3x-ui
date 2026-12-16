@@ -92,7 +92,7 @@ func InitStudio(source string) error {
 					return err
 				}
 				if count == 0 {
-					if err := bindStudio(db, in, v.Clients[0].Email, UnwrapXrayTemplateConfig(setting.Value), "", ""); err != nil && err != errStudio {
+					if err := bindStudio(db, in, v.Clients[0].Email, UnwrapXrayTemplateConfig(setting.Value), RelayRequest{}); err != nil && err != errStudio {
 						return err
 					}
 				}
