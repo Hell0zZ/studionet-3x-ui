@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"regexp"
 	"strings"
 
@@ -66,8 +67,41 @@ func (a RoyalAction) read(tx *gorm.DB, owner int) (model.StudioBinding, string, 
 	return b, s.Value, r, nil
 }
 
+// Persist only the exit address. A quick proxy lookup does not verify DNS
+// and must never clear a suspension. Invalidating the previous observation
+// also prevents an in-flight check for the old IP from overwriting the new IP.
+func (a RoyalAction) saveExit(owner int, expected model.StudioBinding, ip string) error {
+	studioLock.Lock()
+	defer studioLock.Unlock()
+	return studioDB().Transaction(func(tx *gorm.DB) error {
+		if a.Next != "" {
+			a.Current = a.Next
+		}
+		current, _, _, err := a.read(tx, owner)
+		if err != nil || current != expected {
+			return errRoyal
+		}
+		p, err := getProfile(tx, owner)
+		if err != nil {
+			return errRoyal
+		}
+		l := p.Lines[a.Node]
+		if l == nil || l.ID != a.Node {
+			return errRoyal
+		}
+		if a.Next != "" || l.LastExit != ip || (l.LastExitHash != "" && l.LastExitHash != current.OutboundHash) {
+			l.invalidateProbe()
+		}
+		l.LastExit, l.LastExitHash = ip, current.OutboundHash
+		if saveProfile(tx, owner, p) != nil {
+			return errors.New("出口 IP 保存失败，请刷新后重试")
+		}
+		return nil
+	})
+}
+
 // Probe outside the write transaction. Compare the binding and session again before committing.
-func (a RoyalAction) Run(owner int, probe func(RelayRequest) error, apply func() error) error {
+func (a RoyalAction) Run(owner int, probe func(RelayRequest) (string, error), apply func() error) error {
 	b, _, r, e := a.read(studioDB(), owner)
 	if e != nil {
 		return e
@@ -78,11 +112,19 @@ func (a RoyalAction) Run(owner int, probe func(RelayRequest) error, apply func()
 		}
 		r.Password = strings.Replace(r.Password, "_session-"+a.Current, "_session-"+a.Next, 1)
 	}
-	if e = probe(r); e != nil || a.Next == "" {
+	ip, e := probe(r)
+	if e != nil {
 		return e
+	}
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || !addr.Is4() || !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return errors.New("无效的出口 IP")
 	}
 	relayMutex.Lock()
 	defer relayMutex.Unlock()
+	if a.Next == "" {
+		return a.saveExit(owner, b, ip)
+	}
 	const key = "xrayTemplateConfig"
 	var before, after string
 	next := r.outbound(studioTarget(b))
@@ -152,7 +194,11 @@ func (a RoyalAction) Run(owner int, probe func(RelayRequest) error, apply func()
 	}
 	InvalidateSettingKey(key)
 	if apply() == nil {
-		return nil
+		updated := b
+		updated.OutboundHash = hash
+		if e = a.saveExit(owner, updated, ip); e == nil {
+			return nil
+		}
 	}
 	if write(true) != nil {
 		return errors.New("应用失败，配置已变化，请检查节点状态")

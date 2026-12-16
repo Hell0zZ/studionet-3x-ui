@@ -169,7 +169,7 @@ it('fetches credentials only on demand and copies the persisted VLESS node', asy
   await screen.findByText('测试七');
   expect(get).toHaveBeenCalledTimes(1);
   fireEvent.change(screen.getByLabelText('分享地址'), { target: { value: '203.0.113.1' } });
-  fireEvent.click(screen.getByRole('button', { name: '复制链接' }));
+  fireEvent.click(screen.getByRole('button', { name: '分享' }));
   const choice = await screen.findByText('PassWall2');
   expect(copy).not.toHaveBeenCalled();
   fireEvent.click(choice);
@@ -424,8 +424,8 @@ it('keeps the manual share address on refresh and handles both clipboard failure
   await screen.findByDisplayValue('edge.example.org');
   fireEvent.change(screen.getByLabelText('分享地址'), { target: { value: 'manual.example.org' } });
   fireEvent.click(screen.getByRole('button', { name: /^刷\s*新$/ }));
-  await waitFor(() => expect(screen.getByText('复制链接').closest('button')!.disabled).toBe(false));
-  fireEvent.click(screen.getByText('复制链接'));
+  await waitFor(() => expect(screen.getByText('分享').closest('button')!.disabled).toBe(false));
+  fireEvent.click(screen.getByText('分享'));
   fireEvent.click(await screen.findByText('PassWall2'));
   const link = (await screen.findByLabelText('VLESS 链接')) as HTMLInputElement;
   expect(link.readOnly).toBe(true);
@@ -669,10 +669,21 @@ it('only offers switching for saved IPRoyal nodes and links the measured address
     );
   renderWithProviders(<RelayPage />);
   fireEvent.click(screen.getByText('节点管理'));
-  fireEvent.click(await screen.findByText('换会话'));
+  const changeIP = await screen.findByText('检测 / 更换 IP');
+  expect(changeIP.closest('button')!.classList.contains('rl-change-ip')).toBe(true);
+  expect(screen.getByRole('columnheader', { name: '入站协议' })).toBeTruthy();
+  expect(screen.getByRole('columnheader', { name: '出站协议' })).toBeTruthy();
+  expect(screen.queryByText('复制链接')).toBeNull();
+  const actions = changeIP.closest('.rl-actions')!;
+  expect(
+    Array.from(actions.querySelectorAll('button'), (b) => b.textContent?.replace(/\s/g, '')),
+  ).toEqual(['检测/更换IP', '检测', '编辑', '分享']);
+  fireEvent.click(changeIP);
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(screen.getByText('检测当前 IP')).toBeTruthy();
   const field = screen.getByLabelText(/新会话号/);
   fireEvent.change(field, { target: { value: 'New12345' } });
-  fireEvent.click(screen.getByText('检测并保存新会话'));
+  fireEvent.click(screen.getByText('检测并更换IP'));
   expect((await screen.findByText(/实测出口 192/)).closest('a')?.href).toBe(
     'https://www.ip2location.com/192.0.2.5',
   );
@@ -684,6 +695,136 @@ it('only offers switching for saved IPRoyal nodes and links the measured address
   post.mockRestore();
   get.mockRestore();
 });
+
+it.each([
+  { inbound: 'vless', next: '', ip: '192.0.2.6', reuseDNS: false },
+  { inbound: 'shadowsocks', next: '', ip: '192.0.2.1', reuseDNS: true },
+  { inbound: 'shadowsocks', next: 'New12345', ip: '192.0.2.6', reuseDNS: false },
+  { inbound: 'vless', next: 'New12345', ip: '192.0.2.1', reuseDNS: false },
+])(
+  'publishes $inbound IPRoyal IP $ip for session "$next" before the fresh checks arrive',
+  async ({ inbound, next, ip, reuseDNS }) => {
+    const row = { ...sampleRow, inbound, royal_session: 'Abcd1234' };
+    const other = { ...sampleRow, id: 45, node_id: 'other', label: 'Other' };
+    const previous = {
+      node_id: row.node_id,
+      health: 'ready',
+      exit_ip: '192.0.2.1',
+      Resolver: '198.51.100.1',
+      ResolverCountry: 'TH',
+      checked_at: '2026-01-01T00:00:00Z',
+      Millis: 201,
+    };
+    const unchanged = {
+      ...previous,
+      node_id: other.node_id,
+      exit_ip: '192.0.2.9',
+      Resolver: '198.51.100.9',
+      Millis: 109,
+    };
+    const get = vi
+      .spyOn(HttpUtil, 'get')
+      .mockResolvedValueOnce(new Msg(true, '', [row, other]))
+      .mockResolvedValueOnce(
+        new Msg(true, '', [{ ...row, royal_session: next || row.royal_session }, other]),
+      );
+    let release!: () => void;
+    const refresh = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const post = vi
+      .spyOn(HttpUtil, 'post')
+      .mockResolvedValueOnce(new Msg(true, '', { Nodes: [previous, unchanged] }))
+      .mockResolvedValueOnce(new Msg(true, '', { ip }))
+      .mockImplementationOnce(async () => {
+        await refresh;
+        const refreshed = {
+          ...previous,
+          exit_ip: ip,
+          Resolver: '198.51.100.7',
+          Millis: 307,
+          checked_at: '2026-01-01T00:01:00Z',
+        };
+        return new Msg(true, '', { Nodes: [refreshed, unchanged] });
+      });
+    try {
+      renderWithProviders(<RelayPage />);
+      fireEvent.click(screen.getByText('节点管理'));
+      fireEvent.click(await screen.findByText('检测 / 更换 IP'));
+      if (next) {
+        fireEvent.change(screen.getByLabelText(/新会话号/), { target: { value: next } });
+        fireEvent.click(screen.getByText('检测并更换IP'));
+      } else {
+        fireEvent.click(screen.getByText('检测当前 IP'));
+      }
+      const lookup = 'https://www.ip2location.com/' + ip;
+      expect((await screen.findByText(/实测出口 192/)).closest('a')?.href).toBe(lookup);
+      expect(screen.getByText(ip + ' ↗').closest('a')?.href).toBe(lookup);
+      expect(screen.getByText('IPRoyal · ' + (next || row.royal_session))).toBeTruthy();
+      expect(!!screen.queryByText('198.51.100.1')).toBe(reuseDNS);
+      expect(!!screen.queryByText('201 ms')).toBe(reuseDNS);
+      expect(!!screen.queryByText('已测 IP · 待检 DNS')).toBe(!reuseDNS);
+      expect(screen.getByText('192.0.2.9 ↗').closest('a')?.href).toBe(
+        'https://www.ip2location.com/192.0.2.9',
+      );
+      expect(screen.getByText('198.51.100.9')).toBeTruthy();
+      expect(post).toHaveBeenNthCalledWith(
+        2,
+        '/panel/api/xray/relay/iproyal/session',
+        { node: row.node_id, current: row.royal_session, next },
+        { silent: true },
+      );
+      expect(post).toHaveBeenLastCalledWith(
+        '/panel/api/xray/studio',
+        { Action: '' },
+        { silent: true },
+      );
+      release();
+      await screen.findByText('198.51.100.7');
+      expect(screen.getByText(ip + ' ↗').closest('a')?.href).toBe(lookup);
+      expect(get).toHaveBeenCalledTimes(2);
+    } finally {
+      release();
+      post.mockRestore();
+      get.mockRestore();
+    }
+  },
+);
+
+it.each(['', 'Next1234'])(
+  'preserves the current address and session if IPRoyal fails for "%s"',
+  async (next) => {
+    const row = { ...sampleRow, royal_session: 'Abcd1234' };
+    const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [row]));
+    const snapshot = new Msg(true, '', {
+      Nodes: [
+        { node_id: row.node_id, health: 'ready', exit_ip: '192.0.2.1', Resolver: '198.51.100.1' },
+      ],
+    });
+    const post = vi
+      .spyOn(HttpUtil, 'post')
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce(new Msg(false, '代理检测失败'))
+      .mockResolvedValue(snapshot);
+    try {
+      renderWithProviders(<RelayPage />);
+      fireEvent.click(screen.getByText('节点管理'));
+      fireEvent.click(await screen.findByText('检测 / 更换 IP'));
+      if (next) fireEvent.change(screen.getByLabelText(/新会话号/), { target: { value: next } });
+      fireEvent.click(screen.getByText(next ? '检测并更换IP' : '检测当前 IP'));
+      await screen.findByText('代理检测失败');
+      expect(screen.queryByText(/实测出口 192/)).toBeNull();
+      expect(screen.getByText('192.0.2.1 ↗').closest('a')?.href).toBe(
+        'https://www.ip2location.com/192.0.2.1',
+      );
+      expect(screen.getByText('IPRoyal · Abcd1234')).toBeTruthy();
+      expect(screen.getByText('198.51.100.1')).toBeTruthy();
+    } finally {
+      post.mockRestore();
+      get.mockRestore();
+    }
+  },
+);
 
 it('applies a saved node SNI change without submitting any credentials or metadata', async () => {
   const get = vi

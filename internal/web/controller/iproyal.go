@@ -74,13 +74,14 @@ func (a *XraySettingController) savedRoyal(c *gin.Context) {
 		return
 	}
 	var info map[string]any
-	err := action.Run(user.Id, func(r service.RelayRequest) error {
+	err := action.Run(user.Id, func(r service.RelayRequest) (string, error) {
 		var e error
 		info, e = royalLookup(c.Request.Context(), r)
 		if e == nil && action.Next != "" && service.StudioBackup() != nil {
-			return errors.New("无法备份，未更换会话")
+			return "", errors.New("无法备份，未更换会话")
 		}
-		return e
+		ip, _ := info["ip"].(string)
+		return ip, e
 	}, a.relayApply())
 	if err != nil {
 		jsonObj(c, nil, err)

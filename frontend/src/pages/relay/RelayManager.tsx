@@ -18,7 +18,6 @@ import {
 import {
   DashboardOutlined,
   EditOutlined,
-  CopyOutlined,
   ReloadOutlined,
   SearchOutlined,
   QrcodeOutlined,
@@ -60,14 +59,16 @@ export default function RelayManager({
     city_name?: string;
     as?: string;
   }>();
-  const [pendingRoyal, setPendingRoyal] = useState(false);
+  const [royalAction, setRoyalAction] = useState<'current' | 'change'>();
+  const pendingRoyal = !!royalAction;
   const [royalError, setRoyalError] = useState('');
   async function runRoyal(row: Row, next = '') {
     if (pendingRoyal) return;
-    setRoyal(row);
-    setPendingRoyal(true);
+    setRoyalAction(next ? 'change' : 'current');
     setProbe(undefined);
     setRoyalError('');
+    // Reconcile changed sessions even after an error, in case the backend rolled back.
+    let refresh = !!next;
     try {
       const res = await HttpUtil.post<NonNullable<typeof probe>>(
         endpoint + '/iproyal/session',
@@ -78,16 +79,34 @@ export default function RelayManager({
         setRoyalError(res.msg || '检测失败，请刷新后检查节点。');
         return;
       }
+      refresh = true;
       setProbe(res.obj);
+      // Show the measured address immediately while the panel reloads its persisted checks.
+      const ip = res.obj.ip;
+      setChecks((current) => {
+        const previous = current.get(row.node_id);
+        if (!previous || (!next && previous.exit_ip === ip)) return current;
+        return new Map(current).set(row.node_id, {
+          ...previous,
+          exit_ip: ip,
+          checked_at: '',
+          Resolver: '',
+          ResolverCountry: '',
+          resolver_country: '',
+        });
+      });
       if (next) {
         setRoyal({ ...row, royal_session: next });
+        setRows((current) =>
+          current.map((r) => (r.node_id === row.node_id ? { ...r, royal_session: next } : r)),
+        );
         setNextSession('');
       }
     } catch {
       setRoyalError('请求中断，请刷新后确认当前会话。');
     } finally {
-      setPendingRoyal(false);
-      if (next) await load();
+      if (refresh) await load().catch(() => setCheckError('无法刷新线路状态，请重试。'));
+      setRoyalAction(undefined);
     }
   }
   const editor = useRef<NodeEditor>(null);
@@ -97,7 +116,6 @@ export default function RelayManager({
   const [error, setError] = useState('');
   const [selected, setSelected] = useState<{
     label: string;
-    copyOnly: boolean;
     link: string;
     yaml?: string;
     http?: string;
@@ -161,14 +179,14 @@ export default function RelayManager({
   const pending = Array.from(checks.values()).some((n) => n.Checking || waiting(n));
   const timedOut = pending && polls >= pollLimit && !checking;
   useEffect(() => {
-    if (busy || checking || checkError || !pending || timedOut) return;
+    if (busy || checking || pendingRoyal || checkError || !pending || timedOut) return;
     const timer = window.setTimeout(() => {
       setChecking(true);
       setPolls((count) => count + 1);
       void results();
     }, pollInterval);
     return () => window.clearTimeout(timer);
-  }, [busy, checking, checkError, pending, timedOut, checks, results]);
+  }, [busy, checking, pendingRoyal, checkError, pending, timedOut, checks, results]);
   function canCheck(r: Row) {
     const n = checks.get(r.node_id);
     return (
@@ -226,7 +244,7 @@ export default function RelayManager({
     // A failed runtime apply can still leave the requested setting saved.
     await load(res.success ? '' : res.msg || '修改失败，请核对节点状态。');
   }
-  async function show(row: Row, copy: boolean) {
+  async function show(row: Row) {
     setBusy(true);
     setError('');
     const res = await HttpUtil.get<RelayNode & { username: string; password: string }>(
@@ -251,7 +269,6 @@ export default function RelayManager({
     setSelected({
       ...info,
       label: row.label,
-      copyOnly: copy,
     });
   }
   const search = query.trim().toLowerCase();
@@ -320,7 +337,7 @@ export default function RelayManager({
         rowKey="id"
         size="middle"
         loading={busy}
-        scroll={{ x: 1080 }}
+        scroll={{ x: 1210 }}
         pagination={{ pageSize: 10, hideOnSinglePage: true }}
         locale={{ emptyText: '没有匹配的中转节点' }}
         dataSource={rows.filter((r) =>
@@ -367,7 +384,8 @@ export default function RelayManager({
               ),
           },
           {
-            title: '入站',
+            title: '入站协议',
+            width: 102,
             render: (_, r) =>
               r.inbound === 'shadowsocks' ? (
                 <Tag color="purple" title="Shadowsocks · 仅 TCP">
@@ -379,7 +397,8 @@ export default function RelayManager({
           },
           { title: '端口', dataIndex: 'port' },
           {
-            title: '出站',
+            title: '出站协议',
+            width: 110,
             render: (_, r) => (
               <Tag color={r.protocol === 'direct' ? 'gold' : r.protocol ? 'cyan' : 'red'}>
                 {names[r.protocol] || '检查路由'}
@@ -450,7 +469,12 @@ export default function RelayManager({
                   </div>
                 );
               if (n.health !== 'ready') return <Tag>{health[n.health] || '不可用'}</Tag>;
-              if (!n.checked_at) return <Tag>已启用 · 未检测</Tag>;
+              if (!n.checked_at)
+                return (
+                  <Tag>
+                    {r.royal_session && n.exit_ip ? '已测 IP · 待检 DNS' : '已启用 · 未检测'}
+                  </Tag>
+                );
               const region = n.ResolverCountry || n.resolver_country;
               const mismatch = region && r.country && region !== r.country;
               return (
@@ -493,36 +517,26 @@ export default function RelayManager({
           },
           {
             title: '操作',
-            width: 355,
+            width: 368,
+            className: 'rl-action-cell',
             render: (_, r) => (
-              <Space wrap size={4}>
+              <Space className="rl-actions" size={6}>
                 {r.royal_session && (
-                  <>
-                    <Button
-                      disabled={busy || checking || pendingRoyal}
-                      onClick={() => {
-                        setNextSession('');
-                        void runRoyal(r);
-                      }}
-                    >
-                      测 IP
-                    </Button>
-                    <Button
-                      type="primary"
-                      ghost
-                      disabled={busy || checking || pendingRoyal}
-                      onClick={() => {
-                        setRoyal(r);
-                        setProbe(undefined);
-                        setRoyalError('');
-                        setNextSession(randomSession());
-                      }}
-                    >
-                      换会话
-                    </Button>
-                  </>
+                  <Button
+                    className="rl-change-ip"
+                    disabled={busy || checking || pendingRoyal}
+                    onClick={() => {
+                      setRoyal(r);
+                      setProbe(undefined);
+                      setRoyalError('');
+                      setNextSession(randomSession());
+                    }}
+                  >
+                    检测 / 更换 IP
+                  </Button>
                 )}
                 <Button
+                  title="检测整条线路的连通性、出口 IP 和 DNS"
                   disabled={busy || checking || !canCheck(r)}
                   onClick={() => check('check', r.node_id)}
                 >
@@ -547,16 +561,8 @@ export default function RelayManager({
                 </Button>
                 <Button
                   disabled={!r.protocol || busy || applying.has(r.node_id)}
-                  type="link"
-                  icon={<CopyOutlined aria-hidden />}
-                  onClick={() => show(r, true)}
-                >
-                  复制链接
-                </Button>
-                <Button
-                  disabled={!r.protocol || busy || applying.has(r.node_id)}
                   icon={<QrcodeOutlined aria-hidden />}
-                  onClick={() => show(r, false)}
+                  onClick={() => show(r)}
                 >
                   分享
                 </Button>
@@ -571,7 +577,7 @@ export default function RelayManager({
       </Typography.Text>
       <Modal
         open={!!royal}
-        title={'IPRoyal 动态住宅 · ' + (royal?.label ?? '')}
+        title={'检测 / 更换 IP · ' + (royal?.label ?? '')}
         footer={null}
         closable={!pendingRoyal}
         onCancel={() => {
@@ -582,16 +588,18 @@ export default function RelayManager({
           <Space wrap>
             当前会话 <Typography.Text code>{royal?.royal_session}</Typography.Text>
             <Button
-              loading={pendingRoyal && !nextSession}
+              loading={royalAction === 'current'}
               disabled={pendingRoyal}
               onClick={() => {
-                setNextSession('');
                 if (royal) void runRoyal(royal);
               }}
             >
               检测当前 IP
             </Button>
           </Space>
+          <Typography.Text type="secondary">
+            检测当前 IP 不会更换会话。检查整条线路和 DNS 请点列表中的「检测」。
+          </Typography.Text>
           {probe && (
             <Alert
               type="success"
@@ -628,12 +636,12 @@ export default function RelayManager({
             </Space.Compact>
           </div>
           <Typography.Text type="secondary">
-            先检测新出口，成功后保存。仅更换会话号，IP 可能重复。应用时 Xray
+            先检测新出口，成功后保存。新 IP 可能与原 IP 相同。应用时 Xray
             会重启，其他节点也会短暂断开。
           </Typography.Text>
           <Button
             type="primary"
-            loading={pendingRoyal && !!nextSession}
+            loading={royalAction === 'change'}
             disabled={
               pendingRoyal ||
               !/^[a-zA-Z0-9]{8}$/.test(nextSession) ||
@@ -643,12 +651,12 @@ export default function RelayManager({
               if (royal) void runRoyal(royal, nextSession);
             }}
           >
-            检测并保存新会话
+            检测并更换IP
           </Button>
         </Space>
       </Modal>
       <Modal
-        title={selected?.copyOnly ? '选择客户端 · ' + selected.label : selected?.label}
+        title={selected?.label}
         open={!!selected}
         footer={null}
         destroyOnHidden
@@ -656,9 +664,7 @@ export default function RelayManager({
       >
         {selected && (
           <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-            {!selected.copyOnly && (
-              <QRCode type="svg" size={220} color="#111" bgColor="#fff" value={selected.link} />
-            )}
+            <QRCode type="svg" size={220} color="#111" bgColor="#fff" value={selected.link} />
             <CopyLink {...selected} />
             {selected.yaml && (
               <Button

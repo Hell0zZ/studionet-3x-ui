@@ -39,6 +39,7 @@ type StudioLine struct {
 	ID, Country   string
 	PausedAt      string
 	LastExit      string
+	LastExitHash  string `json:",omitempty"`
 	Override      *Policy
 	Generation    uint64
 	Observation
@@ -109,6 +110,7 @@ type studioItem struct {
 	key, fp, remark                              string
 	generation                                   uint64
 	credentials                                  RelayResult
+	royalHash                                    string
 	inbound                                      model.Protocol
 }
 type studioView struct {
@@ -317,6 +319,15 @@ func (p profile) studioItems(db *gorm.DB, rows []model.Inbound, running bool) ([
 			studioRow: studioRow{ID: key, Name: studioLabel(in), Kind: kind, Country: l.Country, Enabled: in.Enable && (!validClient || c.Enable), Health: "ready", DNS: p.policy(l)},
 			inbound:   in.Protocol, InboundID: in.Id, Override: l.Override != nil, key: key, remark: in.Remark, generation: l.Generation, credentials: creds,
 		}
+		// A successful IPRoyal lookup is independent of the full DNS check.
+		// Never reuse an address from a different upstream/session.
+		validBinding := routes.validBinding(b)
+		if validBinding && b.OutboundHash != "" && routes.relayRequest(target).providerSession(l) != "" {
+			n.royalHash = b.OutboundHash
+			if l.LastExitHash == n.royalHash && net.ParseIP(l.LastExit) != nil {
+				n.IP = l.LastExit
+			}
+		}
 		// Preserve checks from before generation tracking until a relevant setting changes.
 		fp := fmt.Sprint(in.Port, in.StreamSettings, c.ID, string(routes.outbounds[target]), n.Country, n.DNS)
 		if in.Protocol == model.Shadowsocks {
@@ -360,7 +371,7 @@ func (p profile) studioItems(db *gorm.DB, rows []model.Inbound, running bool) ([
 			n.Health = "offline"
 		case !n.Enabled:
 			n.Health = "disabled"
-		case invalidPolicy || e != nil || !validClient || (in.Protocol != model.VLESS && in.Protocol != model.Shadowsocks) || b.Tag != in.Tag || b.Email != c.Email || !routes.validBinding(b):
+		case invalidPolicy || e != nil || !validClient || (in.Protocol != model.VLESS && in.Protocol != model.Shadowsocks) || b.Tag != in.Tag || b.Email != c.Email || !validBinding:
 			n.Health = "failed"
 			n.Failure = "入站、DNS 或路由配置异常"
 			n.credentials = RelayResult{}

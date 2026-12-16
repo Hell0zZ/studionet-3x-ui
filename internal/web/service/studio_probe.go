@@ -304,6 +304,7 @@ func storeObservation(owner int, n studioItem, o Observation) error {
 		}
 		if net.ParseIP(o.IP) != nil {
 			l.LastExit = o.IP
+			l.LastExitHash = n.royalHash
 		}
 		if net.ParseIP(o.Resolver) != nil {
 			if o.ResolverCountry == "CN" {

@@ -265,8 +265,9 @@
   .rl-table .ant-table-row > td:last-child {
     grid-column: 1/-1;
   }
-  .rl-table .ant-table-row .ant-btn-link {
-    padding-inline-start: 0;
+  .rl-table .ant-table-row > td.rl-action-cell {
+    min-width: 0;
+    overflow-x: auto;
   }
 }
 
@@ -432,4 +433,33 @@
 .rl-copy-action {
   flex-shrink: 0;
   font-size: 13px;
+}
+
+.rl-table .ant-btn.rl-change-ip:not(:disabled) {
+  color: #865400;
+  border-color: #ddb454;
+  background: #fff9df;
+}
+.relay-shell.is-dark .rl-table .ant-btn.rl-change-ip:not(:disabled) {
+  color: #ffdc56;
+  border-color: #b99437;
+  background: #ffcf3710;
+}
+.rl-table .ant-btn.rl-change-ip:not(:disabled):hover {
+  border-color: #eab321;
+  background: #ffcf3733;
+}
+
+.rl-table .rl-actions {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+.rl-table .rl-actions .ant-btn {
+  padding-inline: 8px;
+  gap: 5px;
+}
+@container (max-width: 540px) {
+  .rl-table .rl-actions .ant-btn {
+    padding-inline: 5px;
+  }
 }
