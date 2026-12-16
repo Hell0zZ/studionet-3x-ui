@@ -9,6 +9,7 @@ import (
 // InboundConfig represents an Xray inbound configuration.
 // It defines how Xray accepts incoming connections including protocol, port, and settings.
 type InboundConfig struct {
+	StudioSSPort     int    `json:"-"`
 	StudioSSPassword string `json:"-"`
 	StudioID         string `json:"-"`
 	StudioOwner      int    `json:"-"`

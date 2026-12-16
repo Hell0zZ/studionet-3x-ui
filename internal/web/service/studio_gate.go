@@ -53,9 +53,9 @@ func (g *studioGate) release(c net.Conn) {
 	c.Close()
 }
 func (g *studioGate) serve() {
-	g.serveAt(g.listener, g.socket)
+	g.serveAt(g.listener, "unix", g.socket)
 }
-func (g *studioGate) serveAt(listener net.Listener, socket string) {
+func (g *studioGate) serveAt(listener net.Listener, network, socket string) {
 	for {
 		c, e := listener.Accept()
 		if e != nil {
@@ -67,7 +67,7 @@ func (g *studioGate) serveAt(listener net.Listener, socket string) {
 		}
 		go func() {
 			defer g.release(c)
-			peer, e := net.DialTimeout("unix", socket, 3*time.Second)
+			peer, e := net.DialTimeout(network, socket, 3*time.Second)
 			if e != nil {
 				return
 			}
@@ -163,9 +163,18 @@ func prepareStudioGates(cfg *xray.Config) (err error) {
 		in.StudioSSPassword = ""
 		if ss := p.Legacy[in.StudioID]; ss.Port > 0 && ss.Password != "" {
 			if extra, e := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(ss.Port))); e == nil {
+				// Xray's SS handler only accepts TCP streams. Never bind the
+				// core port externally. All public streams go through the gate.
+				local, e := net.Listen("tcp4", "127.0.0.1:0")
+				if e != nil {
+					extra.Close()
+					continue
+				}
+				defer local.Close()
+				in.StudioSSPort = local.Addr().(*net.TCPAddr).Port
 				g.legacy = extra
 				in.StudioSSPassword = ss.Password
-				go g.serveAt(extra, g.socket+"-ss")
+				go g.serveAt(extra, "tcp4", local.Addr().String())
 			}
 		}
 	}

@@ -14,7 +14,7 @@ func attachLegacySS(cfg *Config) error {
 		if in.StudioSSPassword == "" {
 			continue
 		}
-		if in.StudioID == "" || in.StudioSocket == "" || in.Tag == "" || in.Protocol != "vless" {
+		if in.StudioSSPort <= 0 || in.StudioID == "" || in.StudioSocket == "" || in.Tag == "" || in.Protocol != "vless" {
 			return invalid
 		}
 		tag := "studionet-ss-" + in.StudioID
@@ -24,9 +24,9 @@ func attachLegacySS(cfg *Config) error {
 			}
 		}
 		aliases[in.Tag] = tag
-		listen, _ := json.Marshal(in.StudioSocket + "-ss")
+		listen, _ := json.Marshal("127.0.0.1")
 		settings, _ := json.Marshal(map[string]string{"method": "aes-128-gcm", "password": in.StudioSSPassword, "network": "tcp"})
-		cfg.InboundConfigs = append(cfg.InboundConfigs, InboundConfig{Tag: tag, Protocol: "shadowsocks", Listen: listen, Port: in.Port, Settings: settings})
+		cfg.InboundConfigs = append(cfg.InboundConfigs, InboundConfig{Tag: tag, Protocol: "shadowsocks", Listen: listen, Port: in.StudioSSPort, Settings: settings})
 	}
 	if len(aliases) == 0 {
 		return nil

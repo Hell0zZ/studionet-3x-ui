@@ -7,7 +7,7 @@ import (
 )
 
 func TestStudioLegacyIsolation(t *testing.T) {
-	cfg := &Config{InboundConfigs: []InboundConfig{{StudioID: "a", StudioSocket: "/tmp/one", StudioSSPassword: "test-secret", Tag: "one", Protocol: "vless"}, {Tag: "two", Protocol: "vless"}}, RouterConfig: json.RawMessage(`{"rules":[{"inboundTag":["one","two"],"outboundTag":"studionet-deny","port":"53"},{"inboundTag":["one"],"outboundTag":"relay-a"},{"inboundTag":["two"],"outboundTag":"direct"}]}`)}
+	cfg := &Config{InboundConfigs: []InboundConfig{{StudioID: "a", StudioSSPort: 13001, StudioSocket: "/tmp/one", StudioSSPassword: "test-secret", Tag: "one", Protocol: "vless"}, {Tag: "two", Protocol: "vless"}}, RouterConfig: []byte(`{"rules":[{"inboundTag":["one","two"],"outboundTag":"studionet-deny","port":"53"},{"inboundTag":["one"],"outboundTag":"relay-a"},{"inboundTag":["two"],"outboundTag":"direct"}]}`)}
 	orig, _ := json.Marshal(cfg)
 	raw, e := marshalProcessConfig(cfg)
 	if e != nil {
