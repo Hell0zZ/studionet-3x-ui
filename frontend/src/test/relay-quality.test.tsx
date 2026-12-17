@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { RelayPage } from './relay-fixture';
+import { qualitySource, RelayPage } from './relay-fixture';
 import { HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
 
@@ -32,7 +32,12 @@ const row = {
   port: 32000,
 };
 const node = { ...row, health: 'ready', exit_ip: ip, quality: report };
-const status = { server_time: serverTime, quality_enabled: true, Nodes: [node] };
+const status = {
+  server_time: serverTime,
+  quality_enabled: true,
+  quality_source: qualitySource,
+  Nodes: [node],
+};
 const preview = { ip, server_time: serverTime, quality_enabled: true, quality: report };
 const flagged = { ...report, passed: false, fraud_score: 39, reasons: ['风险分大于零'] };
 const flaggedStatus = { ...status, Nodes: [{ ...node, quality: flagged }] };
@@ -97,7 +102,7 @@ it('retries a failed preference read and keeps links when lookup is disabled wit
   const post = vi
     .spyOn(HttpUtil, 'post')
     .mockRejectedValueOnce(new Error('offline'))
-    .mockResolvedValueOnce(new Msg(true, '', { enabled: false }))
+    .mockResolvedValueOnce(new Msg(true, '', { enabled: false, quality_source: qualitySource }))
     .mockResolvedValueOnce(new Msg(true, '', { ip, quality_enabled: false }))
     .mockResolvedValueOnce(new Msg(true, '', { enabled: true }));
   renderWithProviders(<RelayPage />);
@@ -107,8 +112,8 @@ it('retries a failed preference read and keeps links when lookup is disabled wit
   expect(setting().getAttribute('aria-checked')).toBe('false');
   fireEvent.click(screen.getByText('检测当前 IP'));
   await screen.findByText('IP 质量查询已关闭');
-  expect(screen.getByText('IP2Location ↗').closest('a')?.href).toBe(
-    'https://www.ip2location.com/' + ip,
+  expect(screen.getByText(qualitySource.label + ' ↗').closest('a')?.href).toBe(
+    qualitySource.url + ip,
   );
   expect(screen.queryByText('质量未知')).toBeNull();
   fireEvent.click(setting());
@@ -126,11 +131,11 @@ it('opens stored details locally, with translated fields, a source link, timesta
   expect(verdict.closest('.ant-tag')?.querySelector('.anticon-check-circle')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '查看 ' + ip + ' 质量详情' }));
   const dialog = within(await screen.findByRole('dialog'));
-  expect(dialog.getByText('IP2Location ↗').closest('a')?.href).toBe(
-    'https://www.ip2location.com/' + ip,
+  expect(dialog.getByText(qualitySource.label + ' ↗').closest('a')?.href).toBe(
+    qualitySource.url + ip,
   );
   expect(dialog.getByText(/查询时间/)).toBeTruthy();
-  expect(dialog.getByText(/通过条件/)).toBeTruthy();
+  expect(dialog.getByText(qualitySource.criteria)).toBeTruthy();
   expect(dialog.getAllByText('IP 地址')).toHaveLength(2);
   for (const text of [
     '自治系统用途',
@@ -145,6 +150,27 @@ it('opens stored details locally, with translated fields, a source link, timesta
   expect(dialog.getAllByText('否')).toHaveLength(4);
   expect(post).toHaveBeenCalledTimes(1);
 });
+
+it.each([undefined, 'http://lookup.example/', 'javascript:alert(1)', 'broken'])(
+  'keeps the report but omits unsafe or missing source links for %s',
+  async (url) => {
+    vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [row]));
+    vi.spyOn(HttpUtil, 'post').mockResolvedValue(
+      new Msg(true, '', {
+        ...status,
+        quality_source: url ? { ...qualitySource, url } : undefined,
+      }),
+    );
+    renderWithProviders(<RelayPage path="/relay#nodes" />);
+    await screen.findByText('质量通过');
+    expect(screen.getByText(ip).closest('a')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '查看 ' + ip + ' 质量详情' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.queryByRole('link')).toBeNull();
+    expect(dialog.queryByText(qualitySource.criteria)).toBeNull();
+    expect(dialog.getByText('Malaysia [MY]')).toBeTruthy();
+  },
+);
 
 it('hides every old quality result when disabled in node management and preserves the choice on the create form', async () => {
   vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [row]));
@@ -273,7 +299,7 @@ it('reports a successful session change separately from quality failure even if 
   expect(screen.queryByText('质量通过')).toBeNull();
   expect(screen.getAllByText('质量未知')).toHaveLength(2);
   expect(screen.getByText('IPRoyal · ' + royal_session)).toBeTruthy();
-  expect(screen.getByText('实测出口 ' + ip + ' · IP2Location ↗')).toBeTruthy();
+  expect(screen.getByText('实测出口 ' + ip + ' · ' + qualitySource.label + ' ↗')).toBeTruthy();
   expect(screen.queryByText('重新生成')).toBeNull();
   expect(screen.getByLabelText<HTMLInputElement>(/新会话号/).value).toBe('');
   expect(post).toHaveBeenCalledTimes(3);

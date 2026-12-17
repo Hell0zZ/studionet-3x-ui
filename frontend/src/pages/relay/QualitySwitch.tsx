@@ -2,8 +2,23 @@ import { Button, Space, Switch, Typography } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { HttpUtil } from '@/utils';
 
+export type QualitySource = { label: string; url: string; criteria: string };
+
+// Only the authenticated panel supplies the lookup destination and its policy.
+function validatedSource(source?: QualitySource) {
+  if (!source || typeof source.label !== 'string' || typeof source.criteria !== 'string') return;
+  try {
+    const url = new URL(source.url);
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash)
+      return { ...source, url: url.href };
+  } catch {
+    // Keep the IP visible without a link for missing or invalid metadata.
+  }
+}
+
 export function useQualitySetting() {
   const [enabled, setEnabled] = useState<boolean>();
+  const [source, setSource] = useState<QualitySource>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef(false);
@@ -13,13 +28,14 @@ export function useQualitySetting() {
     setBusy(true);
     setError('');
     try {
-      const response = await HttpUtil.post<{ enabled: boolean }>(
+      const response = await HttpUtil.post<{ enabled: boolean; quality_source?: QualitySource }>(
         '/panel/api/xray/relay/iproyal/quality',
         next === undefined ? {} : { enabled: next },
         { silent: true },
       );
       if (!response.success || typeof response.obj?.enabled !== 'boolean') throw new Error();
       setEnabled(response.obj.enabled);
+      if (response.obj.quality_source) setSource(validatedSource(response.obj.quality_source));
     } catch {
       setError(next === undefined ? '无法读取设置' : '设置未确认');
     } finally {
@@ -28,12 +44,13 @@ export function useQualitySetting() {
     }
   }, []);
   // Studio already carries the setting. A legacy response must not override an explicit false.
-  const sync = useCallback((value?: boolean) => {
+  const sync = useCallback((value?: boolean, metadata?: QualitySource) => {
     if (pending.current) return;
+    if (metadata) setSource(validatedSource(metadata));
     setEnabled((previous) => value ?? previous ?? true);
     if (value != null) setError('');
   }, []);
-  return { enabled, busy, error, update, sync };
+  return { enabled, source, busy, error, update, sync };
 }
 
 export type QualitySetting = ReturnType<typeof useQualitySetting>;

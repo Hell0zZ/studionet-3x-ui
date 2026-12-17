@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { countries } from '@/pages/relay/countries';
-import { mockRelayEditorGet, RelayPage } from './relay-fixture';
+import { mockRelayEditorGet, qualitySource, RelayPage } from './relay-fixture';
 import { ClipboardManager, HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
 
@@ -822,7 +822,9 @@ it('runs IPRoyal timers from server deadlines, with no timer for other providers
   const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', rows));
   const post = vi
     .spyOn(HttpUtil, 'post')
-    .mockResolvedValueOnce(new Msg(true, '', { Nodes: nodes, server_time: serverTime }))
+    .mockResolvedValueOnce(
+      new Msg(true, '', { Nodes: nodes, server_time: serverTime, quality_source: qualitySource }),
+    )
     .mockResolvedValueOnce(new Msg(true, '', { Nodes: nodes, server_time: serverTime + 3200 }));
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(browserTime);
@@ -834,7 +836,7 @@ it('runs IPRoyal timers from server deadlines, with no timer for other providers
     const timers = () => screen.getAllByRole('timer').map((t) => t.textContent);
     expect(timers()).toEqual(['15:00', '59:00']);
     const link = screen.getByText('192.0.2.1 ↗').closest('a')!;
-    expect(link.href).toBe('https://www.ip2location.com/192.0.2.1');
+    expect(link.href).toBe(qualitySource.url + '192.0.2.1');
     expect(link.nextElementSibling?.getAttribute('title')).toMatch(/预计.*15 分钟.*提前变化/);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3200);
@@ -930,7 +932,13 @@ it('only offers switching for saved IPRoyal nodes and links the measured address
     .spyOn(HttpUtil, 'post')
     .mockImplementation(
       async (path) =>
-        new Msg(true, '', path.endsWith('/session') ? { ip: '192.0.2.5' } : { Nodes: [] }),
+        new Msg(
+          true,
+          '',
+          path.endsWith('/session')
+            ? { ip: '192.0.2.5', quality_source: qualitySource }
+            : { Nodes: [] },
+        ),
     );
   renderWithProviders(<RelayPage />);
   fireEvent.click(screen.getByText('节点管理'));
@@ -950,7 +958,7 @@ it('only offers switching for saved IPRoyal nodes and links the measured address
   fireEvent.change(field, { target: { value: 'New12345' } });
   fireEvent.click(screen.getByText('检测并更换IP'));
   expect((await screen.findByText(/实测出口 192/)).closest('a')?.href).toBe(
-    'https://www.ip2location.com/192.0.2.5',
+    qualitySource.url + '192.0.2.5',
   );
   expect(post).toHaveBeenCalledWith(
     '/panel/api/xray/relay/iproyal/session',
@@ -1001,7 +1009,9 @@ it.each([
     });
     const post = vi
       .spyOn(HttpUtil, 'post')
-      .mockResolvedValueOnce(new Msg(true, '', { Nodes: [previous, unchanged] }))
+      .mockResolvedValueOnce(
+        new Msg(true, '', { Nodes: [previous, unchanged], quality_source: qualitySource }),
+      )
       .mockResolvedValueOnce(new Msg(true, '', { ip }))
       .mockImplementationOnce(async () => {
         await refresh;
@@ -1025,7 +1035,7 @@ it.each([
       } else {
         fireEvent.click(screen.getByText('检测当前 IP'));
       }
-      const lookup = 'https://www.ip2location.com/' + ip;
+      const lookup = qualitySource.url + ip;
       expect((await screen.findByText(/实测出口 192/)).closest('a')?.href).toBe(lookup);
       expect(screen.getByText(ip + ' ↗').closest('a')?.href).toBe(lookup);
       expect(screen.getByText('IPRoyal · ' + (next || row.royal_session))).toBeTruthy();
@@ -1034,7 +1044,7 @@ it.each([
       expect(!!screen.queryByRole('timer', { hidden: true })).toBe(reuseDNS);
       expect(!!screen.queryByText('已测 IP · 待检 DNS')).toBe(!reuseDNS);
       expect(screen.getByText('192.0.2.9 ↗').closest('a')?.href).toBe(
-        'https://www.ip2location.com/192.0.2.9',
+        qualitySource.url + '192.0.2.9',
       );
       expect(screen.getByText('198.51.100.9')).toBeTruthy();
       expect(post).toHaveBeenNthCalledWith(
@@ -1067,6 +1077,7 @@ it.each(['', 'Next1234'])(
     const row = { ...sampleRow, royal_session: 'Abcd1234' };
     const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [row]));
     const snapshot = new Msg(true, '', {
+      quality_source: qualitySource,
       Nodes: [
         { node_id: row.node_id, health: 'ready', exit_ip: '192.0.2.1', Resolver: '198.51.100.1' },
       ],
@@ -1085,7 +1096,7 @@ it.each(['', 'Next1234'])(
       await screen.findByText('代理检测失败');
       expect(screen.queryByText(/实测出口 192/)).toBeNull();
       expect(screen.getByText('192.0.2.1 ↗').closest('a')?.href).toBe(
-        'https://www.ip2location.com/192.0.2.1',
+        qualitySource.url + '192.0.2.1',
       );
       expect(screen.getByText('IPRoyal · Abcd1234')).toBeTruthy();
       expect(screen.getByText('198.51.100.1')).toBeTruthy();

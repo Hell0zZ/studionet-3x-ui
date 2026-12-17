@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/ipquality"
 	piaprotocol "github.com/mhsanaei/3x-ui/v3/internal/pia"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
@@ -763,6 +764,9 @@ func studioAdmin(c *gin.Context) {
 		return
 	}
 	v, e := service.StudioAdmin(user.Id, req)
+	if e == nil {
+		v.QualitySource = ipquality.AdminSource()
+	}
 	jsonObj(c, v, e)
 }
 

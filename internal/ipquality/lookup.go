@@ -11,11 +11,27 @@ import (
 )
 
 const (
+	lookupBase    = "https://www.ip2location.com/"
 	cacheDuration = 10 * time.Minute
 	maxEntries    = 256
 	limited       = "IP2Location 暂时限制查询，请稍后再测"
 	notVerified   = "未能核实 IP2Location 数据，请稍后复测或查看官网"
 )
+
+// Source is provided only after panel authentication. Do not embed it
+// in public assets or subscription responses.
+type Source struct {
+	Label    string `json:"label"`
+	URL      string `json:"url"`
+	Criteria string `json:"criteria"`
+}
+
+func AdminSource() *Source {
+	return &Source{
+		Label: "IP2Location", URL: lookupBase,
+		Criteria: "通过条件为出口国家一致、IP 和所属网络均为固定宽带 ISP、风险分为 0、数据完整且无代理或风险标记。结果不影响节点转发或 DNS 检测。",
+	}
+}
 
 type sample struct {
 	data Data
@@ -88,7 +104,7 @@ func (l *lookup) check(ctx context.Context, ip, country string) *Report {
 		case <-timer.C:
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.ip2location.com/"+addr.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, lookupBase+addr.String(), nil)
 	if err != nil {
 		return failed(notVerified)
 	}

@@ -224,7 +224,7 @@ func (d *Data) readJSON(code string, want netip.Addr) error {
 			return errInvalidLookup
 		}
 	}
-	if link := d.Geo["Permalink"]; link != "" && link != "https://www.ip2location.com/"+want.String() {
+	if link := d.Geo["Permalink"]; link != "" && link != lookupBase+want.String() {
 		return errInvalidLookup
 	}
 	d.CountryCode, d.CountryName = in.CountryCode, in.CountryName

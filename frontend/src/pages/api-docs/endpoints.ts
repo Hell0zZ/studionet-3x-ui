@@ -3194,13 +3194,13 @@ export const sections: readonly Section[] = [
         method: 'GET',
         path: '/studionet/v1/nodes',
         summary:
-          'Fetch a 30-minute subscription snapshot with the subscription Bearer token. Send X-StudioNet-Features with value dynamic-ip-v1 to include dynamic IP controls and quality summaries.',
+          'Fetch a 30-minute subscription snapshot with the subscription Bearer token. Send X-StudioNet-Features with value dynamic-ip-v1 to include dynamic IP controls, quality_result and quality_expires_at. Detailed reports require panel access.',
       },
       {
         method: 'POST',
         path: '/studionet/v1/nodes/ip',
         summary:
-          'Use the subscription Bearer token and send server_id, node_id and action as JSON. Use status to read the latest assessment. Supply its version for check or rotate. Confirm rotation with the user first because all subscribers sharing this node will switch IP together.',
+          'Use the subscription Bearer token and send server_id, node_id and action as JSON. Use status to read the latest verdict and expiry. Supply its version for check or rotate. Confirm rotation with the user first because all subscribers sharing this node will switch IP together.',
       },
       {
         method: 'GET',

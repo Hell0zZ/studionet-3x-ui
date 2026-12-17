@@ -18,13 +18,13 @@ import (
 )
 
 type StudioDynamicStatus struct {
-	Version         string            `json:"version"`
-	CanCheck        bool              `json:"can_check"`
-	CanRotate       bool              `json:"can_rotate"`
-	LifetimeMinutes int               `json:"lifetime_minutes"`
-	ExpiresAt       int64             `json:"expires_at"`
-	QualityEnabled  bool              `json:"quality_enabled"`
-	Quality         *ipquality.Report `json:"quality,omitempty"`
+	Version          string `json:"version"`
+	CanCheck         bool   `json:"can_check"`
+	CanRotate        bool   `json:"can_rotate"`
+	LifetimeMinutes  int    `json:"lifetime_minutes"`
+	ExpiresAt        int64  `json:"expires_at"`
+	QualityResult    string `json:"quality_result"`
+	QualityExpiresAt int64  `json:"quality_expires_at"`
 }
 
 type StudioDynamicRequest struct {
@@ -64,17 +64,41 @@ func studioDynamicStatus(n studioItem, g model.StudioGrant, enabled bool) *Studi
 	ready := n.Enabled && n.Health == "ready" && n.PausedAt == "" && !relayApplying(n.InboundID)
 	s := &StudioDynamicStatus{
 		Version: hex.EncodeToString(mac.Sum(nil)), CanCheck: ready, CanRotate: ready,
-		LifetimeMinutes: n.RoyalMinutes, ExpiresAt: n.RoyalExpiresAt, QualityEnabled: enabled,
+		LifetimeMinutes: n.RoyalMinutes, ExpiresAt: n.RoyalExpiresAt,
 	}
-	if q := n.Quality; enabled && q != nil && n.IP != "" && q.IP == n.IP && q.ExpectedCountry == n.Country {
-		// Keep the periodically downloaded snapshot small. A status request
-		// returns the original, complete report without using proxy traffic.
-		s.Quality = &ipquality.Report{
-			IP: q.IP, ExpectedCountry: q.ExpectedCountry, CheckedAt: q.CheckedAt, ExpiresAt: q.ExpiresAt,
-			Passed: q.Passed, Unavailable: q.Unavailable, Data: ipquality.Data{FraudScore: q.FraudScore},
-		}
-	}
+	s.QualityResult, s.QualityExpiresAt = subscriptionQuality(n, enabled, time.Now())
 	return s
+}
+
+// All subscription responses use this closed set of results. Reports and
+// free-form text (including failures) belong only in the admin panel.
+func subscriptionQuality(n studioItem, enabled bool, now time.Time) (string, int64) {
+	if !enabled {
+		return "disabled", 0
+	}
+	q := n.Quality
+	if q == nil || n.IP == "" || q.IP != n.IP || q.ExpectedCountry != n.Country {
+		return "unchecked", 0
+	}
+	if q.CheckedAt.IsZero() || q.CheckedAt.After(now) || !q.ExpiresAt.After(q.CheckedAt) {
+		return "unavailable", 0
+	}
+	until := q.ExpiresAt.UnixMilli()
+	if n.RoyalExpiresAt > 0 {
+		until = min(until, n.RoyalExpiresAt)
+	}
+	switch {
+	case until <= now.UnixMilli():
+		return "expired", until
+	case q.Unavailable:
+		return "unavailable", until
+	case !q.Passed:
+		return "failed", until
+	case q.FraudScore == nil || *q.FraudScore != 0 || len(q.Reasons) != 0:
+		return "unavailable", 0
+	default:
+		return "passed", until
+	}
 }
 
 // Fetch a single owned node under studioLock. Never allocate credentials
@@ -116,9 +140,6 @@ func (r StudioDynamicRequest) read(tx *gorm.DB, token string, running bool) (mod
 	n.Dynamic = studioDynamicStatus(n, g, !p.QualityDisabled)
 	if n.Dynamic == nil {
 		return g, n, ErrDynamicForbidden
-	}
-	if n.Dynamic.Quality != nil {
-		n.Dynamic.Quality = n.Quality
 	}
 	return g, n, nil
 }

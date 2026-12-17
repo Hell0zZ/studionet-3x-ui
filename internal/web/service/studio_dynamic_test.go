@@ -69,7 +69,7 @@ func TestStudioDynamicSharedNode(t *testing.T) {
 				for _, row := range []studioRow{first, second} {
 					d := row.Dynamic
 					if row.ID != n.ID || row.Connection == nil || d == nil || d.Version == "" ||
-						!d.CanCheck || !d.CanRotate || !d.QualityEnabled || d.LifetimeMinutes != 15 || d.ExpiresAt != n.RoyalExpiresAt {
+						!d.CanCheck || !d.CanRotate || d.QualityResult != "unchecked" || d.QualityExpiresAt != 0 || d.LifetimeMinutes != 15 || d.ExpiresAt != n.RoyalExpiresAt {
 						t.Fatal("shared node missing its connection, permissions or session deadline")
 					}
 				}
@@ -111,7 +111,7 @@ func TestStudioDynamicSharedNode(t *testing.T) {
 					return ip, royalTestReport(ip, r.Country), nil
 				}, func() error { applies++; return nil })
 				if err != nil || probes != 1 || applies != wantApplies || got.ServerID != server || got.NodeID != n.ID ||
-					got.ExitIP != ip || got.Dynamic == nil || got.Dynamic.Quality == nil || got.Dynamic.Quality.IP != ip {
+					got.ExitIP != ip || got.Dynamic == nil || got.Dynamic.QualityResult != "failed" || got.Dynamic.QualityExpiresAt <= got.ServerTime {
 					t.Fatal("wrong operation, identity, exit or quality after probe", err)
 				}
 				checkRelayProxy(t, n, want)
@@ -210,6 +210,7 @@ func TestStudioDynamicAbortedProbe(t *testing.T) {
 				n := v.Nodes[0]
 				previous := royalTestReport(n.IP, n.Country)
 				previous.Passed, previous.Reasons = true, nil
+				previous.FraudScore = new(int)
 				owner := RoyalAction{Node: n.ID, Current: n.RoyalSession}
 				if err := owner.RunWithQuality(1, func(RelayRequest) (string, *ipquality.Report, error) {
 					return n.IP, previous, nil
@@ -217,7 +218,7 @@ func TestStudioDynamicAbortedProbe(t *testing.T) {
 					t.Fatal(err)
 				}
 				before := dynamicRow(t, v.Token)
-				if before.Dynamic == nil || before.Dynamic.Quality == nil || !before.Dynamic.Quality.Passed {
+				if before.Dynamic == nil || before.Dynamic.QualityResult != "passed" {
 					t.Fatal("missing previous passing report")
 				}
 				req := StudioDynamicRequest{ServerID: v.Grants[0].ID, NodeID: n.ID, Action: action, Version: before.Dynamic.Version}
@@ -289,6 +290,40 @@ func TestStudioDynamicRevokeDuringApply(t *testing.T) {
 	}
 }
 
+func TestStudioDynamicQualityResult(t *testing.T) {
+	now := time.Now().UTC()
+	valid := func() *ipquality.Report {
+		r := royalTestReport("192.0.2.1", "MY")
+		r.Passed, r.Reasons, r.FraudScore = true, nil, new(int)
+		r.CheckedAt, r.ExpiresAt = now.Add(-time.Minute), now.Add(5*time.Minute)
+		return r
+	}
+	deadline := now.Add(time.Minute).UnixMilli()
+	for _, tc := range []struct {
+		name  string
+		edit  func(*ipquality.Report)
+		want  string
+		until int64
+	}{
+		{"current", func(*ipquality.Report) {}, "passed", deadline},
+		{"different IP", func(r *ipquality.Report) { r.IP = "192.0.2.2" }, "unchecked", 0},
+		{"different country", func(r *ipquality.Report) { r.ExpectedCountry = "TH" }, "unchecked", 0},
+		{"missing score", func(r *ipquality.Report) { r.FraudScore = nil }, "unavailable", 0},
+		{"inconsistent result", func(r *ipquality.Report) { r.Reasons = []string{"private"} }, "unavailable", 0},
+		{"future check", func(r *ipquality.Report) { r.CheckedAt = now.Add(time.Minute) }, "unavailable", 0},
+		{"expired", func(r *ipquality.Report) { r.ExpiresAt = now }, "expired", now.UnixMilli()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := valid()
+			tc.edit(r)
+			n := studioItem{studioRow: studioRow{IP: "192.0.2.1", Country: "MY"}, Quality: r, RoyalExpiresAt: deadline}
+			if result, expiry := subscriptionQuality(n, true, now); result != tc.want || expiry != tc.until {
+				t.Fatalf("unexpected verdict %q, expiry %d", result, expiry)
+			}
+		})
+	}
+}
+
 func TestStudioDynamicQualityVisibility(t *testing.T) {
 	setupBulkDB(t)
 	_, n, report := createRoyalQualityNode(t)
@@ -296,14 +331,18 @@ func TestStudioDynamicQualityVisibility(t *testing.T) {
 	if legacy := snapshotRows(t, v.Token)[0]; legacy.Dynamic != nil || strings.Contains(string(mustJSON(t, legacy)), "dynamic_ip") {
 		t.Fatal("legacy feed included dynamic metadata without opting in")
 	}
-	if d := dynamicRow(t, v.Token).Dynamic; d == nil || d.Quality == nil || d.Quality.IP != report.IP || d.Quality.Passed {
-		t.Fatal("current quality report missing from opted-in subscription")
+	d := dynamicRow(t, v.Token).Dynamic
+	if d == nil || d.QualityResult != "failed" || d.QualityExpiresAt <= time.Now().UnixMilli() {
+		t.Fatal("current quality result missing from opted-in subscription")
 	}
 	req := StudioDynamicRequest{ServerID: v.Grants[0].ID, NodeID: n.ID, Action: "status"}
 	status, err := req.Run(v.Token, true, nil, nil)
-	if err != nil || status.Dynamic == nil || status.Dynamic.Quality == nil ||
-		!reflect.DeepEqual(status.Dynamic.Quality.Reasons, report.Reasons) {
-		t.Fatal("status omitted the full quality assessment", err)
+	if err != nil || !reflect.DeepEqual(status.Dynamic, d) {
+		t.Fatal("status must only return the same assessment as the subscription", err)
+	}
+	if admin := studioRequest(t, StudioRequest{}).Nodes[0]; admin.Quality == nil ||
+		!reflect.DeepEqual(admin.Quality.Reasons, report.Reasons) {
+		t.Fatal("reading the public verdict modified the administrator's report")
 	}
 	db := studioDB()
 	p, err := getProfile(db, 1)
@@ -330,7 +369,8 @@ func TestStudioDynamicQualityVisibility(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, current := range []*StudioDynamicStatus{d, status.Dynamic} {
-			if current == nil || current.QualityEnabled != enabled || (current.Quality != nil && (current.Quality.Passed || !enabled)) {
+			if current == nil || enabled && current.QualityResult != "expired" ||
+				!enabled && (current.QualityResult != "disabled" || current.QualityExpiresAt != 0) {
 				t.Fatal("expired quality passed or disabled quality remained visible")
 			}
 		}

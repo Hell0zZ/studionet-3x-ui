@@ -63,7 +63,7 @@ health=ready 表示已启用且入站、出站、运行配置满足发布条件�
 
 ## 软路由查看质量及手动换 IP
 
-原订阅链接不变。插件在订阅 GET 请求中额外发送 `X-StudioNet-Features: dynamic-ip-v1`。旧客户端不发送此头，快照不增加字段。支持 IPRoyal 会话的住宅节点提供 `dynamic_ip`，包含 `can_check`、`can_rotate`、`version`、`lifetime_minutes`、`expires_at`、`quality_enabled` 和可选的 `quality` 摘要。普通静态节点、服务器直连、其他服务商和没有可更换会话号的节点没有此字段。旧全量订阅中其他面板账号的节点也不提供此操作。
+原订阅链接不变。插件在订阅 GET 请求中额外发送 `X-StudioNet-Features: dynamic-ip-v1`。旧客户端不发送此头，快照不增加字段。支持 IPRoyal 会话的住宅节点提供 `dynamic_ip`，仅包含 `can_check`、`can_rotate`、`version`、`lifetime_minutes`、`expires_at`、`quality_result` 和 `quality_expires_at`。普通静态节点、服务器直连、其他服务商和没有可更换会话号的节点没有此字段。旧全量订阅中其他面板账号的节点也不提供此操作。
 
 操作使用订阅 URL 去掉片段后追加 `/ip`，即 `POST /studionet/v1/nodes/ip`，保留面板的随机路径前缀。发送同一订阅的 `Authorization: Bearer …` 和 `Content-Type: application/json`。禁止重定向，URL、日志、浏览器和请求体不得携带订阅令牌。HTTP 传输会暴露令牌，建议使用 HTTPS。反向代理需透传授权和功能请求头并禁用缓存。
 
@@ -76,7 +76,9 @@ health=ready 表示已启用且入站、出站、运行配置满足发布条件�
 
 只在用户点击时操作。换 IP 前先取最新状态并确认一次，提醒可能消耗流量、连接短暂中断、新 IP 可能相同，所有共用这个节点的人都会同时切换。每个持有有效链接的人都可以直接请求本订阅中的已启用节点，确认框是客户端提示。不要自动重试。服务器在提交前重新检查授权和版本，停用或撤销授权、移出节点、停用节点或 DNS 暂停均禁止换 IP 和检测。
 
-成功返回 `server_id`、`node_id`、`exit_ip`、`server_time` 和含完整质量报告的 `dynamic_ip`。用响应时间校准倒计时。server_time 和 dynamic_ip.expires_at 为 Unix 毫秒，0 表示没有预计到期时间。quality.checked_at 和 quality.expires_at 为 RFC3339。没有报告、质量关闭、报告 IP 不匹配、已过期、不可用或缺少分数均不可显示绿勾。只更新该订阅节点的出口信息，保持凭据、绑定、同步周期和快照有效期不变。其他订阅可手动刷新状态或等待正常同步。
+成功返回 `server_id`、`node_id`、`exit_ip`、`server_time` 和与快照相同的 `dynamic_ip`。用响应时间校准倒计时。时间戳均为 Unix 毫秒，0 表示未提供到期时间。只更新该订阅节点的出口信息，保持凭据、绑定、同步周期和快照有效期不变。其他订阅可手动刷新状态或等待正常同步。
+
+质量字段仅有结论 `quality_result` 和结论到期时间 `quality_expires_at`。结论可为 `passed`（通过）、`failed`（未通过）、`unavailable`（检测失败）、`expired`（已过期）、`unchecked`（未检测）或 `disabled`（已关闭）。结论和会话均有效时才可显示通过。字段缺失或格式异常时不显示通过。插件应忽略并清理旧版缓存中的原始报告，禁止向浏览器转发未知字段或原始错误。请升级至 v1.0.13 或更新版本并同步原订阅。
 
 错误响应仅含 error 代码。401 按原撤权流程处理，403 无操作权限，409 先刷新状态并重新确认，429 当前节点忙或同一动作间隔不足 5 秒，502 测量失败，503 服务暂不可用。超时仅刷新状态核对结果，避免重复换 IP。
 

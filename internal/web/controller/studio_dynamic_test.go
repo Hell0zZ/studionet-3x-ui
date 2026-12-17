@@ -5,14 +5,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
+	"github.com/mhsanaei/3x-ui/v3/internal/ipquality"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
@@ -109,6 +113,116 @@ func TestStudioDynamicFeedHTTP(t *testing.T) {
 	}
 }
 
+func TestStudioDynamicQualityPrivacyHTTP(t *testing.T) {
+	token, input := dynamicSubscription(t)
+	router := gin.New()
+	router.GET(studioNodesURL, StudioFeed)
+	now := time.Now().UTC()
+	score := 37
+	report := &ipquality.Report{
+		IP: "198.51.100.8", ExpectedCountry: "MY", CheckedAt: now, ExpiresAt: now.Add(time.Minute),
+		Reasons: []string{"private-rule: score above threshold"},
+		Data: ipquality.Data{
+			Geo:      map[string]string{"Permalink": "https://private-vendor.invalid/report"},
+			Proxy:    map[string]string{"Proxy Type": "private-class"},
+			Provider: "private-vendor", FraudScore: &score, Flags: map[string]bool{"private-flag": true},
+		},
+	}
+	lookup := func(context.Context, int, service.RelayRequest) (*royalInfo, error) {
+		return &royalInfo{IP: report.IP, Quality: report, QualityEnabled: true, QualitySource: ipquality.AdminSource()}, nil
+	}
+	noOp := func() error { return nil }
+	router.POST(studioNodesURL+"/ip", func(c *gin.Context) { studioDynamic(c, lookup, noOp, noOp) })
+
+	// Decode the wire format independently of production types. Otherwise
+	// json.Unmarshal could silently discard an accidentally disclosed field.
+	verify := func(r *http.Request, want string) string {
+		t.Helper()
+		w := dynamicResponse(t, router, r, http.StatusOK, "")
+		body := strings.ToLower(w.Body.String())
+		source := ipquality.AdminSource()
+		for _, private := range []string{
+			"private-", `"quality"`, "quality_enabled", "quality_source", "criteria", "fraud_score", "reasons", "permalink",
+			strings.ToLower(source.Label), strings.ToLower(source.Criteria),
+		} {
+			if strings.Contains(body, private) {
+				t.Fatalf("%s exposed private quality data", r.Method)
+			}
+		}
+		type node struct {
+			Dynamic map[string]any `json:"dynamic_ip"`
+		}
+		var reply struct {
+			node
+			Nodes []node `json:"nodes"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
+			t.Fatal(err)
+		}
+		d := reply.Dynamic
+		if r.Method == http.MethodGet {
+			if len(reply.Nodes) != 1 {
+				t.Fatal("missing subscribed node")
+			}
+			d = reply.Nodes[0].Dynamic
+		}
+		if want == "" {
+			if d != nil {
+				t.Fatal("legacy request received dynamic data")
+			}
+			return ""
+		}
+		keys := []string{"can_check", "can_rotate", "expires_at", "lifetime_minutes", "quality_expires_at", "quality_result", "version"}
+		version, _ := d["version"].(string)
+		if !slices.Equal(slices.Sorted(maps.Keys(d)), keys) || len(version) != 64 || d["quality_result"] != want {
+			t.Fatalf("%s expected only permitted fields and %s verdict", r.Method, want)
+		}
+		var expiry int64
+		if want != "unchecked" && want != "disabled" {
+			expiry = report.ExpiresAt.UnixMilli()
+		}
+		if d["quality_expires_at"] != float64(expiry) {
+			t.Fatal("wrong public quality expiry")
+		}
+		return version
+	}
+	post := func(action, want string) string {
+		t.Helper()
+		input.Action = action
+		return verify(dynamicPost(token, dynamicJSON(t, input)), want)
+	}
+	input.Version = post("status", "unchecked")
+	for _, action := range []string{"check", "rotate"} {
+		want := "failed"
+		if action == "rotate" {
+			report = ipquality.Unavailable("198.51.100.9", "MY", "private-vendor rate limit", now)
+			want = "unavailable"
+		}
+		input.Version = post(action, want)
+		post("status", want)
+		for _, features := range []string{"", "dynamic-ip-v1"} {
+			r := httptest.NewRequest(http.MethodGet, studioNodesURL, nil)
+			r.Header.Set("Authorization", "Bearer "+token)
+			expected := ""
+			if features != "" {
+				r.Header.Set("X-StudioNet-Features", features)
+				expected = want
+			}
+			verify(r, expected)
+		}
+		admin, err := service.StudioAdmin(1, service.StudioRequest{})
+		if err != nil || len(admin.Nodes) != 1 || admin.Nodes[0].Quality == nil ||
+			!slices.Equal(admin.Nodes[0].Quality.Reasons, report.Reasons) || !maps.Equal(admin.Nodes[0].Quality.Geo, report.Geo) {
+			t.Fatal("subscription filtering stripped the administrator's report")
+		}
+	}
+	enabled := false
+	if _, err := service.RoyalQualityEnabled(1, &enabled); err != nil {
+		t.Fatal(err)
+	}
+	post("status", "disabled")
+}
+
 func TestStudioDynamicRejectHTTP(t *testing.T) {
 	token, input := dynamicSubscription(t)
 	var logs bytes.Buffer
@@ -141,7 +255,7 @@ func TestStudioDynamicRejectHTTP(t *testing.T) {
 	prefix := strings.TrimSuffix(body, "}")
 	for _, malformed := range []string{
 		"", "[]", "null", "{}", prefix, body + "{}", body + " garbage",
-		prefix + `,"confirm":true}`, prefix + `,"version":null}`, prefix + `,"version":123}`,
+		prefix + `,"confirm":true}`, prefix + `,"quality":true}`, prefix + `,"version":null}`, prefix + `,"version":123}`,
 		prefix + `,"action":"status"}`, prefix + `,"ac\u0074ion":"status"}`, prefix + `,"ACTION":"status"}`,
 		strings.Replace(body, "action", "ACTION", 1), strings.Replace(body, "status", "rotate", 1),
 		strings.Replace(body, "status", "check", 1), strings.Replace(body, "status", "unknown", 1),

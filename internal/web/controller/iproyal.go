@@ -69,10 +69,11 @@ func (a *XraySettingController) royalQuality(c *gin.Context) {
 		return
 	}
 	enabled, err := service.RoyalQualityEnabled(user.Id, input.Enabled)
-	jsonObj(c, gin.H{"enabled": enabled}, err)
+	jsonObj(c, gin.H{"enabled": enabled, "quality_source": ipquality.AdminSource()}, err)
 }
 
 type royalInfo struct {
+	QualitySource  *ipquality.Source `json:"quality_source"`
 	IP             string            `json:"ip"`
 	ServerTime     int64             `json:"server_time"`
 	QualityEnabled bool              `json:"quality_enabled"`
@@ -150,7 +151,7 @@ func royalResult(ctx context.Context, owner int, ip, country string, lookup func
 	if err != nil {
 		return nil, errors.New("无法读取 IP 质量查询设置，请重试")
 	}
-	info := &royalInfo{IP: ip, QualityEnabled: enabled}
+	info := &royalInfo{IP: ip, QualityEnabled: enabled, QualitySource: ipquality.AdminSource()}
 	if enabled {
 		q := lookup(ctx, ip, country)
 		info.Quality = q

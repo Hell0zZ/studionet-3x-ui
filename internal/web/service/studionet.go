@@ -142,8 +142,9 @@ type studioItem struct {
 	inbound                                      model.Protocol
 }
 type studioView struct {
-	QualityEnabled       bool  `json:"quality_enabled"`
-	ServerTime           int64 `json:"server_time"`
+	QualitySource        *ipquality.Source `json:"quality_source,omitempty"`
+	QualityEnabled       bool              `json:"quality_enabled"`
+	ServerTime           int64             `json:"server_time"`
 	Server, Entry, Token string
 	Running              bool
 	Policies             map[string]Policy

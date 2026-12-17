@@ -2,6 +2,7 @@ import { CheckCircleFilled, CloseCircleFilled } from '@ant-design/icons';
 import { Button, Descriptions, Modal, Space, Tag, Typography } from 'antd';
 import { useState, type ReactNode } from 'react';
 import { useRoyalClock } from './useRoyalClock';
+import type { QualitySource } from './QualitySwitch';
 
 export type IPQuality = {
   ip: string;
@@ -31,10 +32,29 @@ export type RoyalInfo = {
   as?: string;
   server_time?: number;
   quality_enabled?: boolean;
+  quality_source?: QualitySource;
   quality?: IPQuality;
 };
 
-export const lookupURL = (ip: string) => 'https://www.ip2location.com/' + encodeURIComponent(ip);
+export function QualityLink({
+  ip,
+  source,
+  display = 'source',
+}: {
+  ip: string;
+  source?: QualitySource;
+  display?: 'source' | 'ip' | 'exit';
+}) {
+  const exit = display === 'exit' ? '实测出口 ' + ip : ip;
+  if (!source) return display === 'source' ? null : <span>{exit}</span>;
+  const label =
+    display === 'source' ? source.label : display === 'ip' ? ip : exit + ' · ' + source.label;
+  return (
+    <a href={source.url + encodeURIComponent(ip)} target="_blank" rel="noreferrer">
+      {label} ↗
+    </a>
+  );
+}
 
 const labels: Record<string, string> = {
   Permalink: '永久链接',
@@ -114,6 +134,7 @@ function Section({ title, values }: { title: string; values: Fields }) {
 
 type QualityProps = {
   ip: string;
+  source?: QualitySource;
   country?: string;
   quality?: IPQuality;
   serverOffset: number;
@@ -125,6 +146,7 @@ type QualityProps = {
 
 export function RoyalQuality({
   ip,
+  source,
   country,
   quality,
   serverOffset,
@@ -216,16 +238,13 @@ export function RoyalQuality({
         <div className="rl-quality-detail">
           <Space wrap>
             {tag}
-            <a href={lookupURL(ip)} target="_blank" rel="noreferrer">
-              IP2Location ↗
-            </a>
+            <QualityLink source={source} ip={ip} />
             {checkedTime && <Typography.Text type="secondary">{checkedTime}</Typography.Text>}
           </Space>
           {reason && <Typography.Text>{reason}</Typography.Text>}
-          <Typography.Text type="secondary">
-            通过条件为出口国家一致、IP 和所属网络均为固定宽带 ISP、风险分为
-            0、数据完整且无代理或风险标记。结果不影响节点转发或 DNS 检测。
-          </Typography.Text>
+          {source?.criteria && (
+            <Typography.Text type="secondary">{source.criteria}</Typography.Text>
+          )}
           {report && (
             <div className="rl-quality-tables">
               <Section

@@ -2,7 +2,7 @@ import { ClockCircleOutlined } from '@ant-design/icons';
 import { Alert, Button, Form, Space, Descriptions, Typography } from 'antd';
 import { useState, useEffect, useRef } from 'react';
 import { HttpUtil } from '@/utils';
-import { RoyalQuality, lookupURL, type RoyalInfo } from './RoyalQuality';
+import { QualityLink, RoyalQuality, type RoyalInfo } from './RoyalQuality';
 import { useRoyalClock, clockOffset } from './useRoyalClock';
 import QualitySwitch, { type QualitySetting } from './QualitySwitch';
 import { royalGateway, royalLifetime, royalSession } from './parse';
@@ -169,7 +169,7 @@ export default function Royal({
         setResult({ input, error: '检测失败，未更换会话。请检查代理账号和连接。' });
         return;
       }
-      qualitySetting.sync(msg.obj.quality_enabled);
+      qualitySetting.sync(msg.obj.quality_enabled, msg.obj.quality_source);
       if (change) {
         form.resetFields(['password']);
         form.setFieldValue('password', candidate);
@@ -226,9 +226,7 @@ export default function Royal({
           <>
             <Space wrap>
               <Typography.Text strong>实测出口 {info.ip}</Typography.Text>
-              <a target="_blank" rel="noreferrer" href={lookupURL(info.ip)}>
-                IP2Location ↗
-              </a>
+              <QualityLink source={qualitySetting.source} ip={info.ip} />
             </Space>
             {qualitySetting.enabled === false || info.quality_enabled === false ? (
               <Typography.Text type="secondary">
@@ -238,6 +236,7 @@ export default function Royal({
               <>
                 <RoyalQuality
                   ip={info.ip}
+                  source={qualitySetting.source}
                   country={country}
                   quality={info.quality}
                   serverOffset={serverOffset}

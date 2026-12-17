@@ -1,7 +1,7 @@
 import { randomSession, RoyalCountdown, suggestedSession } from './Royal';
 import { clockOffset } from './useRoyalClock';
-import { RoyalQuality, lookupURL, type RoyalInfo } from './RoyalQuality';
-import QualitySwitch, { type QualitySetting } from './QualitySwitch';
+import { QualityLink, RoyalQuality, type RoyalInfo } from './RoyalQuality';
+import QualitySwitch, { type QualitySetting, type QualitySource } from './QualitySwitch';
 import { countryName } from './countries';
 import { CountryLabel } from './CountrySelect';
 import StudioNet, { DeleteNodeButton, type NodeEditor, type NodeInfo, health } from './StudioNet';
@@ -219,7 +219,7 @@ export default function RelayManager({
       }
       refresh = true;
       const info = res.obj;
-      syncQuality(info.quality_enabled);
+      syncQuality(info.quality_enabled, info.quality_source);
       if (info.server_time) setServerOffset(clockOffset(info.server_time));
       setProbe(info);
       // Show the measured address immediately while the panel reloads its persisted checks.
@@ -300,6 +300,7 @@ export default function RelayManager({
         Running?: boolean;
         server_time?: number;
         quality_enabled?: boolean;
+        quality_source?: QualitySource;
       }>('/panel/api/xray/studio', ID ? { Action, ID } : { Action }, { silent: true });
       if (request !== sequence.current) return;
       setChecking(false);
@@ -308,7 +309,7 @@ export default function RelayManager({
         return;
       }
       setCheckError('');
-      syncQuality(res.obj.quality_enabled);
+      syncQuality(res.obj.quality_enabled, res.obj.quality_source);
       if (res.obj.Entry) onEntry(res.obj.Entry);
       setRunning(res.obj.Running);
       setServerOffset(clockOffset(res.obj.server_time));
@@ -616,9 +617,7 @@ export default function RelayManager({
                   <span className="rl-ip-line">
                     出口 IP
                     {n?.exit_ip ? (
-                      <a target="_blank" rel="noreferrer" href={lookupURL(n.exit_ip)}>
-                        {n.exit_ip} ↗
-                      </a>
+                      <QualityLink source={qualitySetting.source} ip={n.exit_ip} display="ip" />
                     ) : (
                       '—'
                     )}
@@ -638,6 +637,7 @@ export default function RelayManager({
                     ) : (
                       <RoyalQuality
                         compact
+                        source={qualitySetting.source}
                         ip={n?.exit_ip ?? ''}
                         country={r.country}
                         quality={n?.quality}
@@ -851,15 +851,14 @@ export default function RelayManager({
           </Typography.Text>
           {probe && royal && (
             <Space orientation="vertical" size={4}>
-              <a target="_blank" rel="noreferrer" href={lookupURL(probe.ip)}>
-                实测出口 {probe.ip} · IP2Location ↗
-              </a>
+              <QualityLink source={qualitySetting.source} ip={probe.ip} display="exit" />
               {qualitySetting.enabled === false || probe.quality_enabled === false ? (
                 <Typography.Text type="secondary">IP 质量查询已关闭</Typography.Text>
               ) : (
                 <>
                   <RoyalQuality
                     ip={probe.ip}
+                    source={qualitySetting.source}
                     country={royal.country}
                     quality={checked ? checked.quality : probe.quality}
                     invalid={

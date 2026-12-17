@@ -44,6 +44,10 @@ func TestRoyalQualitySwitchHTTP(t *testing.T) {
 		if w.Header().Get("Cache-Control") != "no-store" || v["success"] != true || v["obj"].(map[string]any)["enabled"] != want {
 			t.Fatalf("wrong setting %d %v", w.Code, v)
 		}
+		source := v["obj"].(map[string]any)["quality_source"].(map[string]any)
+		if source["label"] != ipquality.AdminSource().Label || source["url"] != ipquality.AdminSource().URL || source["criteria"] != ipquality.AdminSource().Criteria {
+			t.Fatal("administrator source metadata missing")
+		}
 	}
 	const ip = "192.0.2.20"
 	checks := 0
@@ -66,7 +70,7 @@ func TestRoyalQualitySwitchHTTP(t *testing.T) {
 	post("", "application/x-www-form-urlencoded", false)
 	w := httptest.NewRecorder()
 	engine.ServeHTTP(w, httptest.NewRequest("POST", path, strings.NewReader("enabled=true")))
-	if w.Code == http.StatusOK && strings.Contains(w.Body.String(), `"success":true`) {
+	if w.Code == http.StatusOK && strings.Contains(w.Body.String(), `"success":true`) || strings.Contains(w.Body.String(), "quality_source") {
 		t.Fatal("unauthenticated toggle")
 	}
 	measure(false)
