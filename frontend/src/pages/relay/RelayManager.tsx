@@ -47,6 +47,11 @@ const endpoint = '/panel/api/xray/relay';
 const pollLimit = 20;
 const pollInterval = 4000;
 const names: Record<string, string> = { direct: '服务器直连', socks: 'SOCKS5', http: 'HTTP' };
+const dnsRetry = 'DNS 地区检测失败，点击重试';
+
+function unverifiedDNS(message?: string) {
+  return message === dnsRetry || message === '递归解析器待核验';
+}
 
 // Local state is scoped to one exit and session. A late response for a replaced
 // exit must never be displayed on the new one.
@@ -64,10 +69,23 @@ function RelayDiagnostics({
   refresh: () => Promise<void>;
 }) {
   const [pending, setPending] = useState<'dns' | 'latency'>();
-  const [delay, setDelay] = useState<number>();
+  const [sample, setSample] = useState<{ ip?: string; ms: number }>();
+  const delay = sample?.ip === info?.exit_ip ? sample?.ms : undefined;
   const [failure, setFailure] = useState('');
+  const [previousIP, setPreviousIP] = useState(info?.exit_ip);
+  if (previousIP !== info?.exit_ip) {
+    setPreviousIP(info?.exit_ip);
+    if (sample?.ip !== info?.exit_ip) setSample(undefined);
+    setFailure('');
+  }
   const region = info?.ResolverCountry || info?.resolver_country;
   const locked = disabled || !!pending;
+  const checkingDNS = pending === 'dns' || info?.Checking;
+  const retryDNS = unverifiedDNS(info?.Failure);
+  const dnsStatus = region ? countryName(region) : info?.checked_at ? '未知' : '未检测';
+  // Use the latest snapshot for saved DNS results, including after a batch retry.
+  const duplicate =
+    unverifiedDNS(failure) || (retryDNS && failure === '未测到 DNS 地区，请检查代理后重试');
   const hint = row.enabled ? '' : '仅测试当前代理，不会启用节点。检测会消耗代理流量。';
   async function run(kind: 'dns' | 'latency') {
     if (locked) return;
@@ -77,10 +95,10 @@ function RelayDiagnostics({
       return;
     }
     setPending(kind);
-    if (kind === 'latency') setDelay(undefined);
+    if (kind === 'latency') setSample(undefined);
     const label = kind === 'dns' ? 'DNS 检测' : '延迟测试';
     try {
-      const response = await HttpUtil.post<{ millis?: number }>(
+      const response = await HttpUtil.post<{ millis?: number; exit_ip?: string }>(
         endpoint + '/diagnose',
         { node: row.node_id, current: row.royal_session ?? '', kind },
         { silent: true, timeout: kind === 'dns' ? 35_000 : 15_000 },
@@ -88,14 +106,18 @@ function RelayDiagnostics({
       const ms = response.obj?.millis;
       if (!response.success) setFailure(response.msg || label + '失败，请重试。');
       else if (kind === 'latency') {
-        if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) setDelay(ms);
-        else setFailure('未测得延迟，请重试。');
+        if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0)
+          setFailure('未测得延迟，请重试。');
+        else {
+          setSample({ ip: response.obj?.exit_ip || info?.exit_ip, ms });
+          if (response.obj?.exit_ip) await refresh();
+        }
       }
     } catch {
       setFailure(label + '中断，请重试。');
     } finally {
       // A DNS check can change the server-side pause state even on timeout.
-      if (kind === 'dns') await refresh().catch(() => setFailure('无法更新检测结果，请刷新。'));
+      if (kind === 'dns') await refresh();
       setPending(undefined);
     }
   }
@@ -105,6 +127,7 @@ function RelayDiagnostics({
       <div className="rl-diagnostics" aria-live="polite">
         <button
           type="button"
+          className={retryDNS && !checkingDNS ? 'rl-dns-retry' : undefined}
           disabled={locked}
           title={
             row.royal_session
@@ -113,14 +136,13 @@ function RelayDiagnostics({
           }
           onClick={() => run('dns')}
         >
-          {'实测 DNS 地区 · '}
-          {pending === 'dns' || info?.Checking
-            ? '检测中…'
-            : region
-              ? countryName(region)
-              : info?.checked_at
-                ? '未知'
-                : '未检测'}
+          {checkingDNS
+            ? '实测 DNS 地区 · 检测中…'
+            : retryDNS
+              ? locked
+                ? 'DNS 地区检测失败'
+                : dnsRetry
+              : '实测 DNS 地区 · ' + dnsStatus}
         </button>
         <button
           type="button"
@@ -132,7 +154,7 @@ function RelayDiagnostics({
           {pending === 'latency' ? '测试中…' : delay == null ? '测延迟' : '延迟 ' + delay + ' ms'}
         </button>
       </div>
-      {failure && (
+      {failure && !duplicate && (
         <Typography.Text type="danger" role="status">
           {failure}
         </Typography.Text>
@@ -628,7 +650,7 @@ export default function RelayManager({
                       />
                     ))}
                   <RelayDiagnostics
-                    key={[r.node_id, r.royal_session, n?.exit_ip, r.enabled].join(':')}
+                    key={[r.node_id, r.royal_session, r.enabled].join(':')}
                     row={r}
                     info={n}
                     disabled={
@@ -642,7 +664,9 @@ export default function RelayManager({
                       (!disabledRoyal && !canCheck(r))
                     }
                     check={() => check('check', r.node_id)}
-                    refresh={results}
+                    refresh={() =>
+                      results().catch(() => setCheckError('无法更新检测结果，请刷新。'))
+                    }
                   />
                   {n?.Resolver && <Typography.Text type="secondary">{n.Resolver}</Typography.Text>}
                 </div>
@@ -698,7 +722,7 @@ export default function RelayManager({
                       {mismatch ? 'DNS 国家不符' : n.Failure ? '检测异常' : '正常'}
                     </Tag>
                   </span>
-                  {(mismatch || n.Failure) && (
+                  {(mismatch || (n.Failure && !unverifiedDNS(n.Failure))) && (
                     <Typography.Text type="warning">
                       {mismatch ? '仅提醒，未停用' : n.Failure}
                     </Typography.Text>

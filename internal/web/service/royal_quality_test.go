@@ -114,6 +114,79 @@ func TestRoyalQualityPreviewAndCountry(t *testing.T) {
 	}
 }
 
+func TestRoyalQualitySessionDeadline(t *testing.T) {
+	setupBulkDB(t)
+	r := royalQualityRelay()
+	start := time.Now().UTC().Add(-2 * time.Minute)
+	want := start.Add(15 * time.Minute).UnixMilli()
+	q := royalTestReport("192.0.2.2", r.Country)
+	q.CheckedAt, q.ExpiresAt = start, start.Add(10*time.Minute)
+	q.Passed, q.Reasons = true, nil
+	t.Cleanup(func() {
+		royalPreviews.Lock()
+		defer royalPreviews.Unlock()
+		delete(royalPreviews.byKey, r.previewKey(1))
+	})
+	r.RememberRoyalQuality(1, q.IP, start, q)
+	if q.ExpiresAt.UnixMilli() != want {
+		t.Fatal("create form returned the lookup cache deadline instead of the session deadline")
+	}
+	if _, err := r.Create(1, nil); err != nil {
+		t.Fatal(err)
+	}
+	read := func() studioItem { return studioRequest(t, StudioRequest{}).Nodes[0] }
+	n := read()
+	if n.RoyalExpiresAt != want || n.Quality == nil || !n.Quality.Passed || n.Quality.ExpiresAt.UnixMilli() != want {
+		t.Fatal("saved preview does not match the first measured session")
+	}
+	mockReady(t, n)
+	a := RoyalAction{Node: n.ID, Current: r.RoyalSession()}
+	recheck := royalTestReport(q.IP, r.Country)
+	if err := a.RunWithQuality(1, func(RelayRequest) (string, *ipquality.Report, error) {
+		return q.IP, recheck, nil
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got := read()
+	if got.RoyalExpiresAt != want || recheck.ExpiresAt.UnixMilli() != want || got.Quality == nil || got.Quality.ExpiresAt.UnixMilli() != want || got.Quality.Passed {
+		t.Fatal("same-IP recheck changed the clock or lost the new risk result")
+	}
+}
+
+func TestRoyalQualityLegacyDeadline(t *testing.T) {
+	setupBulkDB(t)
+	r, n, q := createRoyalQualityNode(t)
+	// Reproduce persisted reports from panels that capped quality at ten minutes.
+	db := studioDB()
+	p, err := getProfile(db, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := p.Lines[n.ID]
+	line.Quality.Passed, line.Quality.Reasons = true, nil
+	for _, age := range []time.Duration{16 * time.Minute, 12 * time.Minute} {
+		start := time.Now().UTC().Add(-age)
+		line.RoyalStartedAt, line.QualityProbeAt = start.UnixMilli(), start.UnixMilli()
+		line.Quality.CheckedAt, line.Quality.ExpiresAt = start, start.Add(10*time.Minute)
+		if err := saveProfile(db, 1, p); err != nil {
+			t.Fatal(err)
+		}
+		got := studioRequest(t, StudioRequest{}).Nodes[0]
+		want := start.Add(15 * time.Minute).UnixMilli()
+		if got.RoyalExpiresAt != want || got.Quality == nil || got.Quality.Passed != (age < 15*time.Minute) ||
+			got.Quality.ExpiresAt.UnixMilli() != want || !got.Quality.CheckedAt.Equal(start) {
+			t.Fatalf("unexpected legacy quality result for a session aged %v", age)
+		}
+	}
+	a := RoyalAction{Node: n.ID, Current: r.RoyalSession(), Next: "Next5678"}
+	if err := a.Run(1, func(RelayRequest) (string, error) { return q.IP, nil }, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := studioRequest(t, StudioRequest{}).Nodes[0]; got.RoyalSession != a.Next || got.IP != q.IP || got.Quality != nil {
+		t.Fatal("another session with the same exit inherited an old pass")
+	}
+}
+
 func TestRoyalQualityAdminOnly(t *testing.T) {
 	setupBulkDB(t)
 	r, n, q := createRoyalQualityNode(t)
@@ -176,6 +249,7 @@ func TestRoyalQualitySwitchRollback(t *testing.T) {
 	read := func() studioItem { return studioRequest(t, StudioRequest{}).Nodes[0] }
 	a := RoyalAction{Node: n.ID, Current: r.RoyalSession(), Next: "Next5678"}
 	next := ipquality.Unavailable("198.51.100.1", r.Country, "模拟服务超时", time.Now().UTC())
+	shortDeadline := next.ExpiresAt
 	probe := func(req RelayRequest) (string, *ipquality.Report, error) {
 		if req.RoyalSession() != a.Next || req.Country != r.Country {
 			t.Fatal("probing wrong session or country")
@@ -202,6 +276,9 @@ func TestRoyalQualitySwitchRollback(t *testing.T) {
 	if got.ID != n.ID || got.RoyalSession != a.Next || got.IP != next.IP || got.Resolver != "" ||
 		got.Quality == nil || got.Quality.IP != next.IP || !got.Quality.Unavailable {
 		t.Fatal("unavailable quality lookup prevented switch or retained stale data")
+	}
+	if !next.ExpiresAt.Equal(shortDeadline) || !got.Quality.ExpiresAt.Equal(shortDeadline) {
+		t.Fatal("extended a failed lookup to the full session")
 	}
 	a.Current, a.Next = a.Next, ""
 	if err = a.Run(1, func(RelayRequest) (string, error) { return old.IP, nil }, nil); err != nil {

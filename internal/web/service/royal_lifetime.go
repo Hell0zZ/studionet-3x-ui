@@ -45,6 +45,10 @@ func (l *StudioLine) royalStart(ip, hash string) int64 {
 func (l *StudioLine) recordExit(ip, hash string, started int64) {
 	if l.LastExit != ip || l.LastExitHash != hash {
 		l.Quality = nil
+		if hash != "" {
+			// A slower quality lookup for the previous IP must not restore it.
+			l.QualityProbeAt = max(l.QualityProbeAt, started)
+		}
 	}
 	start := l.royalStart(ip, hash)
 	if hash != "" && start == 0 {
@@ -82,7 +86,8 @@ func (r RelayRequest) RememberRoyalQuality(owner int, ip string, at time.Time, r
 	if owner <= 0 || ip == "" || r.RoyalSession() == "" {
 		return
 	}
-	if minutes == 0 {
+	knownLifetime := minutes > 0
+	if !knownLifetime {
 		// Bound the transfer window even if the vendor supplied no lifetime.
 		minutes = 10
 	}
@@ -110,7 +115,9 @@ func (r RelayRequest) RememberRoyalQuality(owner int, ip string, at time.Time, r
 		v.start, v.expires = prev.start, prev.expires
 	}
 	if report != nil && report.IP == ip && report.ExpectedCountry == r.Country {
-		report.Until(v.expires)
+		if knownLifetime {
+			report.Until(v.expires)
+		}
 		v.quality = report
 	}
 	royalPreviews.byKey[key] = v

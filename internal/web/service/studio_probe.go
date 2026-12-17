@@ -27,6 +27,8 @@ import (
 	"gorm.io/gorm"
 )
 
+const dnsRegionUnverified = "DNS 地区检测失败，点击重试"
+
 var providers = map[string]string{"quad9": "dns.quad9.net", "google": "dns.google", "cloudflare": "cloudflare-dns.com"}
 var bootstrap = map[string]string{"quad9": "9.9.9.9", "google": "8.8.8.8", "cloudflare": "1.1.1.1"}
 
@@ -217,7 +219,7 @@ func probeEndpoints(ctx context.Context, c *http.Client, n studioItem, o *Observ
 	o.Resolver, o.ResolverCountry = observedResolver(q, raw)
 	o.Failure = ""
 	if o.Resolver == "" {
-		o.Failure = "递归解析器待核验"
+		o.Failure = dnsRegionUnverified
 	} else if n.DNS.Strict && n.Country != "" && n.Country != o.ResolverCountry {
 		o.Failure = "DNS 解析器国家与所选国家不同"
 	}
@@ -227,7 +229,7 @@ func probeEndpoints(ctx context.Context, c *http.Client, n studioItem, o *Observ
 // Keep intermediate failures private until the manual check finishes.
 func retryStudioProbe(ctx context.Context, n studioItem, probe func(context.Context, studioItem) Observation) (result Observation) {
 	var exit string
-	var first int64
+	var first, changed int64
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
 			select {
@@ -249,7 +251,11 @@ func retryStudioProbe(ctx context.Context, n studioItem, probe func(context.Cont
 				exit, first = result.IP, start
 			}
 			result.exitStartedAt = first
+			if n.IP != "" && result.IP != n.IP {
+				changed = start
+			}
 		}
+		result.exitChangedAt = changed
 		if result.ResolverCountry == "CN" || result.Failure == "" {
 			break
 		}
@@ -353,6 +359,18 @@ func storeObservation(owner int, n studioItem, o Observation) error {
 		}
 		if !current[0].canProbe() && !(n.disabledRoyal() && current[0].disabledRoyal()) {
 			return errStudio
+		}
+		if o.exitOnly {
+			if n.royalHash == "" || current[0].IP != n.IP || o.exitStartedAt < l.QualityProbeAt || net.ParseIP(o.IP) == nil {
+				return errStudio
+			}
+			l.recordExit(o.IP, n.royalHash, o.exitStartedAt)
+			l.invalidateProbe()
+			return saveProfile(db, owner, p)
+		}
+		if o.exitChangedAt > 0 && o.exitChangedAt >= l.QualityProbeAt {
+			l.Quality = nil
+			l.QualityProbeAt = o.exitChangedAt
 		}
 		if net.ParseIP(o.IP) != nil {
 			start := o.exitStartedAt

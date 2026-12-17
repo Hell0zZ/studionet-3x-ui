@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 )
@@ -131,6 +132,72 @@ func TestDisabledRoyalDiagnosis(t *testing.T) {
 				t.Fatal("stale DNS accepted after enable")
 			}
 		})
+	}
+}
+
+func TestRoyalUnverifiedDNSRetry(t *testing.T) {
+	r, n, _ := disabledRoyalFixture(t, "http")
+	old := Observation{IP: "192.0.2.25", Fingerprint: n.fp, Checked: time.Now().UTC().Format(time.RFC3339), Failure: "递归解析器待核验"}
+	if err := storeObservation(1, n, old); err != nil {
+		t.Fatal(err)
+	}
+	n, err := r.target(1)
+	if err != nil || n.Failure != dnsRegionUnverified {
+		t.Fatal("old DNS result did not offer retry", err)
+	}
+	calls := 0
+	if _, err := r.measure(t.Context(), 1, n, diagnosticClient(t, "", &calls)); err == nil || err.Error() != dnsRegionUnverified || calls != 3 {
+		t.Fatal("unknown DNS response should offer retry after three attempts", calls, err)
+	}
+	if _, err := r.measure(t.Context(), 1, n, diagnosticClient(t, "MY", &calls)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.target(1)
+	if err != nil || got.Failure != "" || got.ResolverCountry != "MY" || got.Enabled || got.RoyalExpiresAt != n.RoyalExpiresAt {
+		t.Fatal("retry did not update just the DNS result", err)
+	}
+}
+
+func TestRoyalLatencyDetectsNewExit(t *testing.T) {
+	setupBulkDB(t)
+	_, saved, q := createRoyalQualityNode(t)
+	if _, err := new(InboundService).SetPanelInboundEnable(saved.InboundID, false); err != nil {
+		t.Fatal(err)
+	}
+	n := studioRequest(t, StudioRequest{}).Nodes[0]
+	if n.Quality == nil || n.IP != q.IP || !n.disabledRoyal() {
+		t.Fatal("expected a disabled IPRoyal exit with its original report")
+	}
+	r := RelayDiagnosis{Node: n.ID, Current: n.RoyalSession, Kind: "latency"}
+	calls := 0
+	result, err := r.measure(t.Context(), 1, n, diagnosticClient(t, "MY", &calls))
+	if err != nil || result.ExitIP != "192.0.2.25" || result.ExitIP == q.IP || result.Millis < 1 || calls != 0 {
+		t.Fatal("unexpected latency measurement", err)
+	}
+	after, err := r.target(1)
+	if err != nil || after.IP != result.ExitIP || after.Quality != nil || after.Checked != "" || after.RoyalSession != n.RoyalSession || after.Enabled {
+		t.Fatal("old quality or DNS remained after exit changed", err)
+	}
+}
+
+func TestRoyalRetryDropsReportEvenIfOldIPReturns(t *testing.T) {
+	setupBulkDB(t)
+	_, _, q := createRoyalQualityNode(t)
+	n := studioRequest(t, StudioRequest{}).Nodes[0]
+	calls := 0
+	o := retryStudioProbe(t.Context(), n, func(context.Context, studioItem) Observation {
+		calls++
+		if calls == 1 {
+			return Observation{IP: "192.0.2.25", Failure: dnsRegionUnverified}
+		}
+		return Observation{IP: q.IP, Fingerprint: n.fp, Checked: time.Now().UTC().Format(time.RFC3339), Resolver: "192.0.2.4", ResolverCountry: "MY"}
+	})
+	if err := storeObservation(1, n, o); err != nil {
+		t.Fatal(err)
+	}
+	got := studioRequest(t, StudioRequest{}).Nodes[0]
+	if calls != 2 || got.IP != n.IP || got.Quality != nil || got.RoyalExpiresAt != n.RoyalExpiresAt {
+		t.Fatal("retry reused an old report or extended the countdown")
 	}
 }
 

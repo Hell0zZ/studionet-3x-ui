@@ -16,7 +16,8 @@ type RelayDiagnosis struct {
 }
 
 type RelayMeasurement struct {
-	Millis int64 `json:"millis,omitempty"`
+	Millis int64  `json:"millis,omitempty"`
+	ExitIP string `json:"exit_ip,omitempty"`
 }
 
 var (
@@ -97,7 +98,7 @@ func (r RelayDiagnosis) Run(ctx context.Context, owner int) (RelayMeasurement, e
 func (r RelayDiagnosis) measure(ctx context.Context, owner int, n studioItem, c *http.Client) (RelayMeasurement, error) {
 	var result RelayMeasurement
 	if r.Kind == "latency" {
-		// One fresh HTTPS exchange. No DNS retries, quality lookup, or writes.
+		// No additional request. Only a changed dynamic exit needs a write.
 		start := time.Now()
 		ip, err := probeExit(ctx, c)
 		elapsed := time.Since(start)
@@ -107,6 +108,13 @@ func (r RelayDiagnosis) measure(ctx context.Context, owner int, n studioItem, c 
 		current, err := r.target(owner)
 		if err != nil || current.fp != n.fp || current.Enabled != n.Enabled || current.IP != n.IP {
 			return result, errDiagnosisChanged
+		}
+		if n.royalHash != "" && n.IP != "" && ip != n.IP {
+			o := Observation{Fingerprint: n.fp, IP: ip, exitStartedAt: start.UnixMilli(), exitOnly: true}
+			if storeObservation(owner, n, o) != nil {
+				return result, errDiagnosisChanged
+			}
+			result.ExitIP = ip
 		}
 		result.Millis = max(1, elapsed.Milliseconds())
 		return result, nil
@@ -127,6 +135,9 @@ func (r RelayDiagnosis) measure(ctx context.Context, owner int, n studioItem, c 
 		return result, errDiagnosisChanged
 	}
 	if o.Resolver == "" {
+		if o.Failure == dnsRegionUnverified {
+			return result, errors.New(dnsRegionUnverified)
+		}
 		return result, errors.New("未测到 DNS 地区，请检查代理后重试")
 	}
 	return result, nil

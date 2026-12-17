@@ -207,6 +207,28 @@ it('rejects stale or inconclusive results and expires the two valid reports by s
   expect(get).toHaveBeenCalledTimes(1);
 });
 
+it('clears old quality when a latency check observes a different dynamic exit', async () => {
+  const changed = { ...node, exit_ip: '192.0.2.72', quality: undefined };
+  vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [row]));
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(new Msg(true, '', status))
+    .mockResolvedValueOnce(new Msg(true, '', { millis: 120, exit_ip: changed.exit_ip }))
+    .mockResolvedValueOnce(new Msg(true, '', { ...status, Nodes: [changed] }));
+  renderWithProviders(<RelayPage path="/relay#nodes" />);
+  await screen.findByText('质量通过');
+  fireEvent.click(screen.getByRole('button', { name: '测延迟' }));
+  await screen.findByText(changed.exit_ip + ' ↗');
+  expect(screen.queryByText('质量通过')).toBeNull();
+  expect(screen.getByText('质量待测')).toBeTruthy();
+  expect(screen.getByText('延迟 120 ms')).toBeTruthy();
+  expect(post.mock.calls.map((call) => call[1])).toEqual([
+    { Action: '' },
+    { node: row.node_id, current: row.royal_session, kind: 'latency' },
+    { Action: '' },
+  ]);
+});
+
 it('removes the previous pass on a failed saved IP test without changing the address', async () => {
   vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [row]));
   vi.spyOn(HttpUtil, 'post')

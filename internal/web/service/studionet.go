@@ -32,6 +32,8 @@ type Policy struct {
 }
 type Observation struct {
 	exitStartedAt                                                          int64  // Local probe timing, persisted separately from DNS results.
+	exitChangedAt                                                          int64  // A retry may return to the original exit.
+	exitOnly                                                               bool   // Latency observed a new address without verifying DNS.
 	Country                                                                string `json:"observed_country"`
 	IP, Resolver, ResolverCountry, Evidence, Failure, Checked, Fingerprint string
 	Millis                                                                 int
@@ -393,6 +395,9 @@ func (p profile) studioItems(db *gorm.DB, rows []model.Inbound, running bool) ([
 		}
 		if l.Fingerprint == n.fp {
 			n.Failure, n.Evidence, n.Millis = l.Failure, l.Evidence, l.Millis
+			if n.Failure == "递归解析器待核验" {
+				n.Failure = dnsRegionUnverified
+			}
 			if _, err := time.Parse(time.RFC3339, l.Checked); err == nil {
 				n.Checked = l.Checked
 				if net.ParseIP(l.IP) != nil {

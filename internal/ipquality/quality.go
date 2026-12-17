@@ -25,9 +25,11 @@ func Unavailable(ip, country, reason string, now time.Time) *Report {
 		CheckedAt: now, ExpiresAt: now.Add(time.Minute)}
 }
 
-// Bound the report by the measured session, without mutating shared cache data.
+// Until aligns this assessment with the observed session. The shared lookup
+// cache has a separate lifetime. Never extend errors or malformed reports.
 func (r *Report) Until(deadline int64) {
-	if deadline > 0 && r.ExpiresAt.UnixMilli() > deadline {
+	valid := !r.Unavailable && !r.CheckedAt.IsZero() && r.ExpiresAt.After(r.CheckedAt)
+	if deadline > 0 && (valid || r.ExpiresAt.UnixMilli() > deadline) {
 		r.ExpiresAt = time.UnixMilli(deadline).UTC()
 	}
 	if !r.ExpiresAt.After(time.Now()) && r.Passed {

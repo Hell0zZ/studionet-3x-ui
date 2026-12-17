@@ -24,6 +24,24 @@ func cleanPage() string {
 		fill(fixtureProxy, "Proxy Country|Proxy Region|Proxy City|Proxy ISP|Proxy Domain|Proxy Usage Type|Proxy ASN") + fixtureCode
 }
 
+func TestSessionExpiryIndependentOfSampleCache(t *testing.T) {
+	now := time.Now().UTC()
+	checked := now.Add(-12 * time.Minute)
+	original := Report{CheckedAt: checked, ExpiresAt: checked.Add(cacheDuration), Passed: true}
+	for _, minutes := range []int{1, 15, 30, 59} {
+		r := original
+		deadline := checked.Add(time.Duration(minutes) * time.Minute).UnixMilli()
+		r.Until(deadline)
+		if r.ExpiresAt.UnixMilli() != deadline || r.Passed != (minutes > 12) || !r.CheckedAt.Equal(checked) {
+			t.Fatalf("unexpected session expiry for %d minutes", minutes)
+		}
+	}
+	original.Until(0)
+	if original.Passed || !original.ExpiresAt.Equal(checked.Add(cacheDuration)) {
+		t.Fatal("missing lifetime extended an expired sample")
+	}
+}
+
 func TestStrictQuality(t *testing.T) {
 	checked := time.Now().UTC()
 	clean := func() Data {

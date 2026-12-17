@@ -29,6 +29,92 @@ const row = (name: string) => within(screen.getByText(name).closest('tr')!);
 
 afterEach(() => vi.restoreAllMocks());
 
+const dnsRetry = 'DNS 地区检测失败，点击重试';
+const checked_at = '2026-12-17T03:12:00Z';
+
+it('retries an unverified static DNS result once and keeps the previous warning out of the status column', async () => {
+  const node = { ...fixed, checked_at, health: 'ready' };
+  vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [fixed]));
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(status({ ...node, Failure: '递归解析器待核验' }))
+    .mockResolvedValueOnce(status({ ...node, ResolverCountry: 'MY' }));
+  renderWithProviders(<RelayPage path="/relay#nodes" />);
+  const retry = await screen.findByRole('button', { name: dnsRetry });
+  expect(screen.queryByText('递归解析器待核验')).toBeNull();
+  expect(screen.getByText('检测异常')).toBeTruthy();
+  fireEvent.click(retry);
+  fireEvent.click(retry);
+  await screen.findByRole('button', { name: /实测 DNS 地区.*马来西亚/ });
+  expect(screen.queryByText(dnsRetry)).toBeNull();
+  expect(post.mock.calls.map((call) => call[1])).toEqual([
+    { Action: '' },
+    { Action: 'check', ID: fixed.node_id },
+  ]);
+});
+
+it.each([true, false])(
+  'retries only the saved IPRoyal session without toggling it (enabled %s)',
+  async (enabled) => {
+    const node = {
+      ...dynamic,
+      enabled,
+      checked_at,
+      health: enabled ? 'ready' : 'disabled',
+      Failure: dnsRetry,
+    };
+    vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [node]));
+    const post = vi
+      .spyOn(HttpUtil, 'post')
+      .mockResolvedValueOnce(status(node))
+      .mockResolvedValueOnce(
+        new Msg(false, enabled ? dnsRetry : '未测到 DNS 地区，请检查代理后重试'),
+      )
+      .mockResolvedValueOnce(status(node))
+      .mockResolvedValueOnce(new Msg(true))
+      .mockResolvedValueOnce(status({ ...node, Failure: '', ResolverCountry: 'MY' }));
+    renderWithProviders(<RelayPage path="/relay#nodes" />);
+    const retry = await screen.findByRole('button', { name: dnsRetry });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(retry.hasAttribute('disabled')).toBe(true);
+    expect(retry.textContent).toContain('检测中');
+    await screen.findByRole('button', { name: dnsRetry });
+    expect(screen.getAllByText(dnsRetry)).toHaveLength(1);
+    expect(screen.queryByText(/未测到 DNS 地区/)).toBeNull();
+    fireEvent.click(retry);
+    await screen.findByRole('button', { name: /实测 DNS 地区.*马来西亚/ });
+    if (!enabled) expect(screen.getByText('已停用')).toBeTruthy();
+    const measure = { node: node.node_id, current: node.royal_session, kind: 'dns' };
+    const read = { Action: '' };
+    expect(post.mock.calls.map((call) => call[1])).toEqual([read, measure, read, measure, read]);
+  },
+);
+
+it('keeps pause and exit errors distinct and does not invite retry for a disabled static relay', async () => {
+  const paused = { ...dynamic, enabled: true, checked_at, health: 'paused', Failure: dnsRetry };
+  const failure = { ...fixed, checked_at, health: 'ready', Failure: '入口握手或出口检测失败' };
+  const off = {
+    ...fixed,
+    node_id: 'off',
+    id: 13,
+    label: '已停用节点',
+    checked_at,
+    enabled: false,
+    health: 'disabled',
+    Failure: dnsRetry,
+  };
+  vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [paused, failure, off]));
+  vi.spyOn(HttpUtil, 'post').mockResolvedValue(status(paused, failure, off));
+  renderWithProviders(<RelayPage path="/relay#nodes" />);
+  await screen.findByText('已暂停 · 中国大陆 DNS');
+  expect(row(paused.label).getByRole('button', { name: dnsRetry })).toBeTruthy();
+  expect(row(failure.label).getByText(failure.Failure)).toBeTruthy();
+  expect(row(failure.label).queryByText(dnsRetry)).toBeNull();
+  const disabled = row(off.label).getByRole('button', { name: 'DNS 地区检测失败' });
+  expect(disabled.hasAttribute('disabled')).toBe(true);
+});
+
 it('tests the saved IPRoyal session while disabled, refreshes DNS, and times HTTPS separately', async () => {
   const node = { ...dynamic, health: 'disabled' };
   vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [dynamic]));

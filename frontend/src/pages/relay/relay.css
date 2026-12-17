@@ -447,6 +447,9 @@
   text-decoration: underline dotted;
   text-underline-offset: 3px;
 }
+.rl-diagnostics button.rl-dns-retry {
+  color: var(--ant-color-warning-text);
+}
 .rl-diagnostics button:enabled:is(:hover, :focus-visible) {
   color: var(--rl-blue);
   text-decoration: underline;
