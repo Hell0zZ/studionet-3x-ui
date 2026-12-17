@@ -28,6 +28,7 @@ import {
 } from '@ant-design/icons';
 import { HttpUtil } from '@/utils';
 import CopyLink from './CopyLink';
+import { missingShareAddress, readShareAddress } from './publicAddress';
 import { mixedLink, shareNode, type RelayNode } from './share';
 import IPTypeTag, { ipTypeNames } from './IPTypeTag';
 import type { IPChoice, IPType } from './parse';
@@ -168,17 +169,7 @@ function RelayDiagnostics({
   );
 }
 
-export default function RelayManager({
-  qualitySetting,
-  server,
-  setServer,
-  onEntry,
-}: {
-  qualitySetting: QualitySetting;
-  server: string;
-  setServer: (v: string) => void;
-  onEntry: (entry: string) => void;
-}) {
+export default function RelayManager({ qualitySetting }: { qualitySetting: QualitySetting }) {
   const [royal, setRoyal] = useState<Row>();
   const [nextSession, setNextSession] = useState('');
   const [manualSession, setManualSession] = useState(false);
@@ -296,7 +287,6 @@ export default function RelayManager({
       const request = ++sequence.current;
       const res = await HttpUtil.post<{
         Nodes: NodeInfo[];
-        Entry?: string;
         Running?: boolean;
         server_time?: number;
         quality_enabled?: boolean;
@@ -310,7 +300,6 @@ export default function RelayManager({
       }
       setCheckError('');
       syncQuality(res.obj.quality_enabled, res.obj.quality_source);
-      if (res.obj.Entry) onEntry(res.obj.Entry);
       setRunning(res.obj.Running);
       setServerOffset(clockOffset(res.obj.server_time));
       const nodes = new Map(res.obj.Nodes.map((n) => [n.node_id, n]));
@@ -331,7 +320,7 @@ export default function RelayManager({
           ),
       );
     },
-    [onEntry, setApplying, syncQuality],
+    [setApplying, syncQuality],
   );
   function check(action: 'check' | 'all', id?: string) {
     setChecking(true);
@@ -416,6 +405,12 @@ export default function RelayManager({
   async function show(row: Row) {
     setBusy(true);
     setError('');
+    const server = await readShareAddress();
+    if (!server) {
+      setBusy(false);
+      setError(missingShareAddress);
+      return;
+    }
     const res = await HttpUtil.get<RelayNode & { username: string; password: string }>(
       endpoint + '/' + row.id,
       undefined,
@@ -498,23 +493,15 @@ export default function RelayManager({
         </Space>
       }
     >
-      <div className="rl-pair" style={{ rowGap: 12, marginBottom: 16 }}>
-        <Input
-          prefix={<SearchOutlined aria-hidden />}
-          aria-label="搜索节点"
-          placeholder="搜索节点、国家、IP 类型、端口或协议"
-          allowClear
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <Input
-          aria-label="分享地址"
-          prefix="分享地址"
-          value={server}
-          disabled={busy}
-          onChange={(e) => setServer(e.target.value.trim())}
-        />
-      </div>
+      <Input
+        style={{ marginBottom: 16 }}
+        prefix={<SearchOutlined aria-hidden />}
+        aria-label="搜索节点"
+        placeholder="搜索节点、国家、IP 类型、端口或协议"
+        allowClear
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+      />
       {error && <Alert showIcon type="error" title={error} />}
       {checkError && (
         <Alert
@@ -820,10 +807,10 @@ export default function RelayManager({
         点击 DNS 地区可复检，点击「测延迟」可查看经出口访问测试站的耗时。
         {rows.some((r) => r.royal_session) && '已停用的 IPRoyal 节点也可单独测试，会消耗代理流量。'}
         <br />
-        分享地址请填写中转服务器公网 IP 或域名。首次启用或配置变化后检测一次。检测到中国大陆 DNS
+        首次启用或配置变化后检测一次。检测到中国大陆 DNS
         会立即暂停该节点，其他地区不符仅提醒。住宅代理故障时不会切换到直连。
       </Typography.Text>
-      <StudioNet ref={editor} reload={load} onEntry={onEntry} />
+      <StudioNet ref={editor} reload={load} />
       <Modal
         open={!!royal}
         title={'检测 / 更换 IP · ' + (royal?.label ?? '')}

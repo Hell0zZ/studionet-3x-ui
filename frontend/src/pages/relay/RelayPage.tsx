@@ -45,6 +45,7 @@ import './relay.css';
 import RelayManager from './RelayManager';
 import StudioNet, { type SubscriptionDraft } from './StudioNet';
 import CopyLink from './CopyLink';
+import { missingShareAddress, readShareAddress } from './publicAddress';
 import { shareNode, type RelayNode } from './share';
 import IPTypeTag, { IPTypeSelect } from './IPTypeTag';
 import {
@@ -94,7 +95,7 @@ export function RelayContent() {
   const qualitySetting = useQualitySetting();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [result, setResult] = useState<Result | null>(null);
+  const [result, setResult] = useState<(Result & { server: string }) | null>(null);
   const { token } = theme.useToken();
   const label = Form.useWatch('label', form);
   const host = Form.useWatch('host', form);
@@ -108,10 +109,7 @@ export function RelayContent() {
   const inbound = Form.useWatch('inbound', form);
   const [provider, setProvider] = useState('auto');
   const direct = protocol === 'direct';
-  const [entry, setEntry] = useState('');
-  const [manualServer, setServer] = useState<string>();
-  const server = manualServer ?? (entry || window.location.hostname);
-  const share = result ? shareNode(result, server) : null;
+  const share = result ? shareNode(result, result.server) : null;
   const [parsed, setParsed] = useState(false);
   const importedCountry = useRef(false);
   if (!creating && result) setResult(null);
@@ -175,15 +173,12 @@ export function RelayContent() {
         form.setFieldValue('inbound', inbound);
         setProvider('auto');
         setManualType(undefined);
-        if (manualServer === undefined) {
-          const saved = await HttpUtil.post<{ Entry: string }>(
-            '/panel/api/xray/studio',
-            { Action: '' },
-            { silent: true },
-          );
-          if (saved.success && saved.obj?.Entry) setEntry(saved.obj.Entry);
-        }
-        setResult({ ...msg.obj, label: String(request.label), protocol: String(request.protocol) });
+        setResult({
+          ...msg.obj,
+          label: String(request.label),
+          protocol: String(request.protocol),
+          server: await readShareAddress(),
+        });
       }
     } finally {
       setBusy(false);
@@ -254,17 +249,8 @@ export function RelayContent() {
           )}
         </Space>
       </div>
-      {section.path === '/relay#nodes' && (
-        <RelayManager
-          qualitySetting={qualitySetting}
-          server={server}
-          setServer={setServer}
-          onEntry={setEntry}
-        />
-      )}
-      {section.path === '/relay#subscription' && (
-        <StudioNet draftRef={subscriptionDraft} onEntry={setEntry} />
-      )}
+      {section.path === '/relay#nodes' && <RelayManager qualitySetting={qualitySetting} />}
+      {section.path === '/relay#subscription' && <StudioNet draftRef={subscriptionDraft} />}
       <div className="rl-grid" style={creating ? undefined : { display: 'none' }}>
         <Card
           title={
@@ -519,16 +505,10 @@ export function RelayContent() {
                   </Typography.Text>
                   <IPTypeTag type={result.ip_type} />
                 </Space>
-                <label htmlFor="share-server">服务器公网 IP 或域名</label>
-                <Input
-                  id="share-server"
-                  value={server}
-                  onChange={(e) => setServer(e.target.value)}
-                />
                 {share ? (
                   <>
                     <Space orientation="vertical" style={{ width: '100%' }}>
-                      <CopyLink key={server} {...share} />
+                      <CopyLink {...share} />
                       <Button
                         download={result.label + '.yaml'}
                         href={'data:text/yaml;charset=utf-8,' + encodeURIComponent(share.yaml)}
@@ -551,7 +531,7 @@ export function RelayContent() {
                     </Typography.Text>
                   </>
                 ) : (
-                  <Alert type="warning" title="请输入有效的服务器地址" />
+                  <Alert type="warning" title={missingShareAddress} />
                 )}
                 <Button onClick={() => setResult(null)}>隐藏连接信息</Button>
               </Space>

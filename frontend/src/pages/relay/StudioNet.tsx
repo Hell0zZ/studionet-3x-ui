@@ -4,7 +4,8 @@ import CountrySelect from './CountrySelect';
 import { IPTypeSelect } from './IPTypeTag';
 import ProxyEditor, { useProxyEdit } from './ProxyEditor';
 import type { IPChoice, IPType } from './parse';
-import { publicEntry, subscriptionURL, validEntry } from './address';
+import { subscriptionURL, validEntry } from './address';
+import { detectPublicAddress } from './publicAddress';
 import {
   useEffect,
   useEffectEvent,
@@ -77,12 +78,10 @@ export type NodeEditor = { edit: (n: EditableNode) => void };
 export type SubscriptionDraft = { entry?: string };
 export default function StudioNet({
   reload,
-  onEntry,
   ref,
   draftRef,
 }: {
   reload?: () => Promise<void>;
-  onEntry: (entry: string) => void;
   ref?: Ref<NodeEditor>;
   draftRef?: RefObject<SubscriptionDraft>;
 }) {
@@ -113,19 +112,6 @@ export default function StudioNet({
     if (draftRef) draftRef.current = { entry: value };
     setEntryDraft(value);
   }
-  async function detect() {
-    const status = await HttpUtil.get<{ publicIP?: { ipv4?: string; ipv6?: string } }>(
-      '/panel/api/server/status',
-      undefined,
-      { silent: true },
-    );
-    const ips = status.obj?.publicIP;
-    return (
-      publicEntry(ips?.ipv4) ||
-      publicEntry(ips?.ipv6) ||
-      publicEntry(location.hostname.replace(/^\[|\]$/g, ''))
-    );
-  }
   // Retain only the address draft across sections. Fetch links on demand.
   const initialLoad = useEffectEvent(() => run());
   const started = useRef(false);
@@ -149,14 +135,12 @@ export default function StudioNet({
         setError(res.msg || '读取失败，请刷新重试。');
         return;
       }
-      if (res.obj.Entry) onEntry(res.obj.Entry);
       if (Action === 'line') {
         closeEditor();
         await reload?.();
         return;
       }
-      const auto = res.obj.Entry ? '' : res.obj.PreviewOrigin ? '203.0.113.25' : await detect();
-      setDetected(auto);
+      setDetected(res.obj.Entry ? '' : await detectPublicAddress(res.obj.PreviewOrigin));
       if (Action === 'entry') {
         setView({ ...res.obj, PreviewNodes: res.obj.PreviewNodes ?? view?.PreviewNodes });
         changeEntryDraft();
@@ -327,7 +311,6 @@ export default function StudioNet({
         }}
         status={nodeStatus}
         onChange={({ Entry, ...changes }) => {
-          if (Entry) onEntry(Entry);
           setView({ ...view, ...changes, Entry: Entry || view.Entry });
         }}
       />

@@ -23,14 +23,17 @@ it('finds all 20 flagged exit countries by code in the creation form', () => {
 });
 
 it('splits a pasted URL, sends structured fields, and clears the upstream secret', async () => {
-  const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(
-    new Msg(true, '', {
-      port: 32000,
-      username: 'local-demo',
-      password: 'local-pass',
-      running: true,
-    }),
-  );
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(
+      new Msg(true, '', {
+        port: 32000,
+        username: 'local-demo',
+        password: 'local-pass',
+        running: true,
+      }),
+    )
+    .mockResolvedValue(status('ready'));
   renderWithProviders(<RelayPage />);
   expect(screen.getByRole('radio', { name: 'VLESS（默认）', checked: true })).toBeTruthy();
   expect(screen.queryByText('VLESS + REALITY + Vision')).toBeNull();
@@ -128,16 +131,19 @@ it('fills HTTP and SOCKS5 curl imports, preserving session credentials and clear
 });
 
 it('keeps upstream credentials out of the server direct request', async () => {
-  const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(
-    new Msg(true, '', {
-      port: 32001,
-      uuid: '123',
-      publicKey: 'fakekey',
-      shortId: 'aa',
-      sni: 'www.apple.com',
-      running: true,
-    }),
-  );
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(
+      new Msg(true, '', {
+        port: 32001,
+        uuid: '123',
+        publicKey: 'fakekey',
+        shortId: 'aa',
+        sni: 'www.apple.com',
+        running: true,
+      }),
+    )
+    .mockResolvedValue(new Msg(true, '', { Entry: 'edge.test' }));
   renderWithProviders(<RelayPage />);
   fireEvent.change(screen.getByPlaceholderText(/粘贴后/), {
     target: { value: 'http://demo:secret@example.org:8080' },
@@ -156,6 +162,7 @@ it('keeps upstream credentials out of the server direct request', async () => {
     screen.getByText('下载 Clash YAML').closest('a')!.getAttribute('href')!,
   );
   expect(yaml).toContain('"udp":false');
+  expect(yaml).toContain('"server":"edge.test"');
   expect(yaml).toContain('xtls-rprx-vision');
   expect(yaml).toContain('www.apple.com');
   expect(yaml).not.toContain('secret');
@@ -165,7 +172,9 @@ it('keeps upstream credentials out of the server direct request', async () => {
 
 it('fetches credentials only on demand and copies the persisted VLESS node', async () => {
   const copy = vi.spyOn(ClipboardManager, 'copyText').mockResolvedValue(true);
-  const statusPost = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', { Nodes: [] }));
+  const statusPost = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValue(new Msg(true, '', { Nodes: [], Entry: '8.8.8.8' }));
   const get = vi
     .spyOn(HttpUtil, 'get')
     .mockResolvedValueOnce(
@@ -186,13 +195,14 @@ it('fetches credentials only on demand and copies the persisted VLESS node', asy
   fireEvent.click(screen.getByRole('button', { name: '节点管理' }));
   await screen.findByText('测试七');
   expect(get).toHaveBeenCalledTimes(1);
-  fireEvent.change(screen.getByLabelText('分享地址'), { target: { value: '203.0.113.1' } });
+  expect(screen.queryByLabelText('分享地址')).toBeNull();
+  expect(screen.queryByText(/分享地址请填写/)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '分享' }));
   const choice = await screen.findByText('PassWall2');
   expect(copy).not.toHaveBeenCalled();
   fireEvent.click(choice);
   await waitFor(() =>
-    expect(copy).toHaveBeenCalledWith(expect.stringContaining('vless://sample@203.0.113.1:32007?')),
+    expect(copy).toHaveBeenCalledWith(expect.stringContaining('vless://sample@8.8.8.8:32007?')),
   );
   const link = copy.mock.calls[0][0];
   await screen.findByText('已复制');
@@ -203,6 +213,7 @@ it('fetches credentials only on demand and copies the persisted VLESS node', asy
   fireEvent.click(screen.getByText('Clash'));
   await waitFor(() => expect(copy).toHaveBeenLastCalledWith(expect.stringMatching(/^proxies:/)));
   expect(copy.mock.calls[2][0]).toContain('proxy-groups:');
+  expect(copy.mock.calls[2][0]).toContain('"server":"8.8.8.8"');
   expect(copy.mock.calls[2][0]).toContain('"support-x25519mlkem768":true');
   expect(get).toHaveBeenLastCalledWith('/panel/api/xray/relay/7', undefined, { silent: true });
   statusPost.mockRestore();
@@ -497,44 +508,41 @@ it('uses the saved entry on creation and exposes a read-only link only when copy
   fireEvent.click(screen.getByRole('radio', { name: '服务器直连' }));
   await screen.findByDisplayValue('服务器直连');
   fireEvent.click(screen.getByRole('button', { name: '创建中转' }));
-  await screen.findByDisplayValue('edge.example.org');
+  await screen.findByText('中转已创建');
+  expect(screen.queryByLabelText('服务器公网 IP 或域名')).toBeNull();
   expect(screen.queryByLabelText('VLESS 链接')).toBeNull();
   fireEvent.click(screen.getByText('PassWall2'));
   const link = (await screen.findByLabelText('VLESS 链接')) as HTMLInputElement;
   expect(link.readOnly).toBe(true);
   expect(link.value).toContain('@edge.example.org:32000');
   expect(screen.queryByText(/已复制/)).toBeNull();
-  fireEvent.change(screen.getByLabelText('服务器公网 IP 或域名'), {
-    target: { value: 'manual.example.org' },
-  });
-  expect(screen.queryByLabelText('VLESS 链接')).toBeNull();
   copy.mockResolvedValue(true);
   fireEvent.click(screen.getByText('PassWall2'));
   await screen.findByText('已复制');
-  expect(copy).toHaveBeenLastCalledWith(expect.stringContaining('@manual.example.org:32000'));
+  expect(screen.queryByLabelText('VLESS 链接')).toBeNull();
+  expect(copy).toHaveBeenLastCalledWith(expect.stringContaining('@edge.example.org:32000'));
   copy.mockRestore();
   post.mockRestore();
 });
 
-it('keeps the manual share address on refresh and handles both clipboard failures', async () => {
+it('picks up an address saved elsewhere without a refresh and handles both clipboard failures', async () => {
   const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(status('ready'));
   const get = vi
     .spyOn(HttpUtil, 'get')
-    .mockResolvedValueOnce(new Msg(true, '', [sampleRow]))
     .mockResolvedValueOnce(new Msg(true, '', [sampleRow]))
     .mockResolvedValueOnce(new Msg(true, '', sampleNode));
   const copy = vi.spyOn(ClipboardManager, 'copyText').mockRejectedValue(new Error('denied'));
   renderWithProviders(<RelayPage />);
   fireEvent.click(screen.getByText('节点管理'));
-  await screen.findByDisplayValue('edge.example.org');
-  fireEvent.change(screen.getByLabelText('分享地址'), { target: { value: 'manual.example.org' } });
-  fireEvent.click(screen.getByRole('button', { name: /^刷\s*新$/ }));
+  await screen.findByText(sampleRow.label);
+  expect(post).toHaveBeenCalledTimes(1);
+  post.mockResolvedValue(new Msg(true, '', { Entry: 'updated.example.org' }));
   await waitFor(() => expect(screen.getByText('分享').closest('button')!.disabled).toBe(false));
   fireEvent.click(screen.getByText('分享'));
   fireEvent.click(await screen.findByText('PassWall2'));
   const link = (await screen.findByLabelText('VLESS 链接')) as HTMLInputElement;
   expect(link.readOnly).toBe(true);
-  expect(link.value).toContain('@manual.example.org:32000');
+  expect(link.value).toContain('@updated.example.org:32000');
   fireEvent.click(screen.getByText('PassWall2'));
   await waitFor(() => expect(copy).toHaveBeenCalledTimes(2));
   expect(screen.queryByText(/已复制/)).toBeNull();
@@ -542,6 +550,71 @@ it('keeps the manual share address on refresh and handles both clipboard failure
   copy.mockRestore();
   post.mockRestore();
   get.mockRestore();
+});
+
+it('detects the same public IPv6 as subscription management before the first address is saved', async () => {
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValue(new Msg(true, '', { Nodes: [], Entry: '' }));
+  const get = vi
+    .spyOn(HttpUtil, 'get')
+    .mockResolvedValueOnce(new Msg(true, '', [sampleRow]))
+    .mockResolvedValueOnce(
+      new Msg(true, '', { publicIP: { ipv4: '192.168.1.5', ipv6: '2606:4700:4700::1111' } }),
+    )
+    .mockResolvedValueOnce(new Msg(true, '', sampleNode));
+  const copy = vi.spyOn(ClipboardManager, 'copyText').mockResolvedValue(true);
+  renderWithProviders(<RelayPage path="/relay#nodes" />);
+  fireEvent.click(await screen.findByRole('button', { name: '分享' }));
+  fireEvent.click(await screen.findByText('V2ray'));
+  await waitFor(() =>
+    expect(copy).toHaveBeenLastCalledWith(
+      expect.stringContaining('@[2606:4700:4700::1111]:32000?'),
+    ),
+  );
+  fireEvent.click(screen.getByText('Clash'));
+  await waitFor(() =>
+    expect(copy).toHaveBeenLastCalledWith(
+      expect.stringContaining('"server":"2606:4700:4700::1111"'),
+    ),
+  );
+  expect(get).toHaveBeenNthCalledWith(2, '/panel/api/server/status', undefined, { silent: true });
+  copy.mockRestore();
+  get.mockRestore();
+  post.mockRestore();
+});
+
+it('does not fetch node credentials if no public address is available', async () => {
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValue(new Msg(true, '', { Nodes: [], Entry: '' }));
+  const get = vi
+    .spyOn(HttpUtil, 'get')
+    .mockResolvedValueOnce(new Msg(true, '', [sampleRow]))
+    .mockResolvedValueOnce(new Msg(true, '', { publicIP: { ipv4: '127.0.0.1' } }));
+  renderWithProviders(<RelayPage path="/relay#nodes" />);
+  fireEvent.click(await screen.findByRole('button', { name: '分享' }));
+  await screen.findByText(/无法获取公网地址.*订阅管理/);
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  get.mockRestore();
+  post.mockRestore();
+});
+
+it('keeps the created relay visible but omits exports when reading the saved address fails', async () => {
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(new Msg(true, '', { ...sampleNode, running: true }))
+    .mockRejectedValueOnce(new Error('offline'));
+  renderWithProviders(<RelayPage />);
+  fireEvent.click(screen.getByRole('radio', { name: '服务器直连' }));
+  await screen.findByDisplayValue('服务器直连');
+  fireEvent.click(screen.getByRole('button', { name: '创建中转' }));
+  await screen.findByText('中转已创建');
+  expect(screen.getByText(/无法获取公网地址.*订阅管理/)).toBeTruthy();
+  expect(screen.queryByText('下载 Clash YAML')).toBeNull();
+  expect(screen.queryByText('显示节点二维码')).toBeNull();
+  post.mockRestore();
 });
 
 it('previews all nodes in the existing full subscription and falls back to editable nodes without a preview', async () => {
@@ -1195,7 +1268,7 @@ it('offers a saved SS node with an SS QR code, link and Clash file, without a se
   renderWithProviders(<RelayPage />);
   fireEvent.click(screen.getByText('节点管理'));
   await screen.findByText('SS');
-  await screen.findByDisplayValue('edge.example.org');
+  expect(screen.queryByLabelText('分享地址')).toBeNull();
   fireEvent.change(screen.getByLabelText('搜索节点'), { target: { value: 'SS' } });
   expect(screen.queryByText('VLESS-only')).toBeNull();
   expect(get).toHaveBeenCalledTimes(1);
