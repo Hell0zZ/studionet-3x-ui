@@ -109,6 +109,40 @@ func TestStudioCNIsolation(t *testing.T) {
 	}
 }
 
+func TestStudioResolverCountryFormats(t *testing.T) {
+	q := new(dns.Msg).SetQuestion("01234567.test.dnscheck.tools.", dns.TypeTXT)
+	const br = "FROM: 192.0.2.4#39054 (TLS) - AS64500 - Example, Inc. - BR"
+	const us = "FROM: 2001:db8::1#53068 (TLS) - EXAMPLE-NET - Example Networks - US"
+	const cn = "FROM: 192.0.2.5#1234 (TLS) - AS64501 - Example - CN"
+	for _, tc := range []struct {
+		name        string
+		answers     []string
+		ip, country string
+	}{
+		{"IPv4", []string{"ID: 12345", br}, "192.0.2.4", "BR"},
+		{"IPv6", []string{us}, "2001:db8::1", "US"},
+		{"legacy", []string{"FROM: 192.0.2.1#1234 - Network, MY"}, "192.0.2.1", "MY"},
+		{"invalid", []string{"FROM: 192.0.2.7#1234 - Example - ZZ"}, "", ""},
+		{"private", []string{"FROM: 10.0.0.1#1234 - Example - BR"}, "", ""},
+		{"mixed", []string{br, us}, "", ""},
+		{"mainland overrides mixed", []string{br, us, cn}, "192.0.2.5", "CN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := new(dns.Msg).SetReply(q)
+			for _, s := range tc.answers {
+				a.Answer = append(a.Answer, &dns.TXT{Hdr: dns.RR_Header{Name: q.Question[0].Name, Rrtype: dns.TypeTXT, Class: dns.ClassINET}, Txt: []string{s}})
+			}
+			wire, err := a.Pack()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ip, cc := observedResolver(q, wire); ip != tc.ip || cc != tc.country {
+				t.Fatalf("got %q %q, want %q %q", ip, cc, tc.ip, tc.country)
+			}
+		})
+	}
+}
+
 func TestStudioDNSPriority(t *testing.T) {
 	q := new(dns.Msg)
 	q.SetQuestion("isolated.invalid.", dns.TypeTXT)

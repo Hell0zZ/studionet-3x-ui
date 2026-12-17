@@ -290,6 +290,12 @@ func TestStudioDynamicOperationsHTTP(t *testing.T) {
 					return nil, errors.New("mock-secret")
 				case "cancel":
 					cancel()
+				case "success":
+					// A concurrent submission must not start a second paid probe.
+					if len(calls) == 1 {
+						duplicate := dynamicPost(token, dynamicJSON(t, input)).WithContext(ctx)
+						dynamicResponse(t, router, duplicate, http.StatusConflict, "busy")
+					}
 				}
 				return &royalInfo{IP: "198.51.100.8"}, nil
 			}
@@ -324,13 +330,22 @@ func TestStudioDynamicOperationsHTTP(t *testing.T) {
 			case "success":
 				input.Action = "check"
 				input.Version = post(200, "")
-				post(429, "busy")
+				input.Version = post(200, "")
 				input.Action = "rotate"
-				if post(200, "") == input.Version {
-					t.Fatal("rotation reused version")
+				for range 2 {
+					next := post(200, "")
+					if next == input.Version {
+						t.Fatal("rotation reused version")
+					}
+					post(409, "stale") // Replaying the previous confirmation cannot rotate again.
+					input.Version = next
 				}
-				expected = "lookup,lookup,backup,apply"
-			case "lookup failure", "cancel":
+				expected = "lookup,lookup,lookup,backup,apply,lookup,backup,apply"
+			case "lookup failure":
+				post(502, "probe_failed")
+				post(502, "probe_failed")
+				expected = "lookup,lookup"
+			case "cancel":
 				post(502, "probe_failed")
 			case "backup failure":
 				post(503, "unavailable")

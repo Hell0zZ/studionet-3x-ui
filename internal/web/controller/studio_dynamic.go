@@ -100,7 +100,7 @@ func studioDynamicError(c *gin.Context, err error) {
 	case errors.Is(err, service.ErrDynamicStale):
 		status, code = http.StatusConflict, "stale"
 	case errors.Is(err, service.ErrDynamicBusy):
-		status, code = http.StatusTooManyRequests, "busy"
+		status, code = http.StatusConflict, "busy"
 	case errors.Is(err, service.ErrDynamicProbe):
 		status, code = http.StatusBadGateway, "probe_failed"
 	case errors.Is(err, service.ErrDynamicInput):

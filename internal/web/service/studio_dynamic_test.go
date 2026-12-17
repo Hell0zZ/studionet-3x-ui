@@ -194,7 +194,7 @@ func TestStudioDynamicAuthorization(t *testing.T) {
 	req := StudioDynamicRequest{ServerID: v.Grants[0].ID, NodeID: n.ID, Action: "rotate"}
 	rejectDynamic(t, req, v.Token)
 	req.Version = first.Dynamic.Version
-	// An owner change bypasses any subscriber cooldown. A stale version alone must prevent a second rotation.
+	// An owner change must invalidate the subscriber's previous confirmation.
 	owner := RoyalAction{Node: n.ID, Current: n.RoyalSession, Next: "Next1234"}
 	if err := owner.Run(1, func(RelayRequest) (string, error) { return n.IP, nil }, func() error { return nil }); err != nil {
 		t.Fatal(err)

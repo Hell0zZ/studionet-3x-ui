@@ -164,32 +164,6 @@ func (r StudioDynamicRequest) validate(n studioItem) error {
 	return nil
 }
 
-// One in-flight measurement per node across subscriptions, and separate
-// cooldowns so an unsatisfactory check can be followed by a rotation.
-type dynamicOperation struct{ node, action string }
-
-var dynamicCooldown = map[dynamicOperation]time.Time{}
-
-func (r StudioDynamicRequest) reserve() bool {
-	studioLock.Lock()
-	defer studioLock.Unlock()
-	now := time.Now()
-	for k, until := range dynamicCooldown {
-		if !now.Before(until) {
-			delete(dynamicCooldown, k)
-		}
-	}
-	key := dynamicOperation{r.NodeID, r.Action}
-	if _, ok := dynamicCooldown[key]; ok {
-		return false
-	}
-	if _, busy := measuringStudio.LoadOrStore(r.NodeID, struct{}{}); busy {
-		return false
-	}
-	dynamicCooldown[key] = now.Add(5 * time.Second)
-	return true
-}
-
 func (r StudioDynamicRequest) Run(token string, running bool, probe func(int, RelayRequest) (string, *ipquality.Report, error), apply func() error) (*StudioDynamicResult, error) {
 	if len(token) != 52 {
 		return nil, ErrStudioAuth
@@ -212,7 +186,9 @@ func (r StudioDynamicRequest) Run(token string, running bool, probe func(int, Re
 	if probe == nil || (r.Action == "rotate" && apply == nil) {
 		return nil, errStudio
 	}
-	if !r.reserve() {
+	// Only conflicting work on this node is excluded. A completed or failed
+	// operation releases the slot immediately for the next confirmation.
+	if _, busy := measuringStudio.LoadOrStore(r.NodeID, struct{}{}); busy {
 		return nil, ErrDynamicBusy
 	}
 	defer measuringStudio.Delete(r.NodeID)

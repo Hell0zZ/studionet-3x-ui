@@ -125,13 +125,21 @@ func observedResolver(q *dns.Msg, raw []byte) (string, string) {
 		if !strings.HasPrefix(s, "FROM: ") {
 			continue
 		}
-		ip, _, ok := strings.Cut(strings.TrimPrefix(s, "FROM: "), "#")
-		idx := strings.LastIndexByte(s, ',')
+		ip, details, ok := strings.Cut(strings.TrimPrefix(s, "FROM: "), "#")
 		parsed := net.ParseIP(ip)
-		if !ok || idx <= len("FROM: ")+len(ip) || !parsed.IsGlobalUnicast() || parsed.IsPrivate() {
+		if !ok || !parsed.IsGlobalUnicast() || parsed.IsPrivate() {
 			continue
 		}
-		cc := strings.ToUpper(strings.TrimSpace(s[idx+1:]))
+		// The final field follows either ", CC" or " - CC". An
+		// organization name may itself contain commas and hyphens.
+		idx := strings.LastIndexByte(details, ',')
+		if dash := strings.LastIndex(details, " - "); dash > idx {
+			idx = dash + len(" - ") - 1
+		}
+		if idx < 0 {
+			continue
+		}
+		cc := strings.ToUpper(strings.TrimSpace(details[idx+1:]))
 		if cc == "CN" || cc == "CHN" || cc == "CHINA" || cc == "中国" || cc == "中国大陆" {
 			return ip, "CN"
 		}
