@@ -16,6 +16,8 @@ func TestRoyalProxy(t *testing.T) {
 	}
 	for _, bad := range []func(*service.RelayRequest){
 		func(r *service.RelayRequest) { r.IPType = "static" },
+		func(r *service.RelayRequest) { r.IPType = "unknown" },
+		func(r *service.RelayRequest) { r.Provider = "generic" },
 		func(r *service.RelayRequest) { r.Host = "localhost" },
 		func(r *service.RelayRequest) { r.Protocol = "direct" },
 		func(r *service.RelayRequest) { r.Port = 443 },

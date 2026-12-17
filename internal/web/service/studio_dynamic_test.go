@@ -337,6 +337,31 @@ func TestStudioDynamicQualityVisibility(t *testing.T) {
 	}
 }
 
+func TestStudioDynamicExcludesStaticAndDirect(t *testing.T) {
+	static := sampleRelay(1)
+	static.Host, static.Inbound = "192.0.2.25", "shadowsocks"
+	for _, r := range []RelayRequest{static, {Protocol: "direct"}} {
+		t.Run(r.Protocol, func(t *testing.T) {
+			setupBulkDB(t)
+			if _, err := r.Create(1, nil); err != nil {
+				t.Fatal(err)
+			}
+			mockReady(t, studioRequest(t, StudioRequest{}).Nodes[0])
+			v := studioRequest(t, StudioRequest{Action: "create", Scope: "all_nodes", Entry: "edge.example.org", Name: "All"})
+			row := dynamicRow(t, v.Token)
+			if row.Connection == nil || row.Dynamic != nil || row.IP == "" || row.Observed == "" {
+				t.Fatal("ordinary exit should retain its connection and DNS results without dynamic IP controls")
+			}
+			for _, action := range []string{"status", "check", "rotate"} {
+				req := StudioDynamicRequest{ServerID: v.Grants[0].ID, NodeID: row.ID, Action: action, Version: strings.Repeat("0", 64)}
+				if !errors.Is(rejectDynamic(t, req, v.Token), ErrDynamicForbidden) {
+					t.Fatal("expected forbidden for", action)
+				}
+			}
+		})
+	}
+}
+
 func TestStudioDynamicStaticOverride(t *testing.T) {
 	r, v := dynamicFixture(t, "vless")
 	n := v.Nodes[0]

@@ -17,7 +17,10 @@ import (
 )
 
 func royalProxy(r service.RelayRequest) *url.URL {
-	if r.IPType == "static" {
+	// An unsaved preview has no StudioLine yet. Respect the same manual
+	// overrides as saved nodes before contacting the provider.
+	if (r.IPType != "" && r.IPType != "auto" && r.IPType != "dynamic") ||
+		(r.Provider != "" && r.Provider != "iproyal") {
 		return nil
 	}
 	if r.RoyalSession() == "" || len(r.Username) == 0 || len(r.Username) > 255 || len(r.Password) > 255 || strings.ContainsAny(r.Username, ":\r\n") || strings.ContainsAny(r.Password, "\r\n") {
