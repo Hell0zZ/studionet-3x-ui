@@ -46,6 +46,7 @@ it('tests the saved IPRoyal session while disabled, refreshes DNS, and times HTT
   renderWithProviders(<RelayPage path="/relay#nodes" />);
   const dns = await screen.findByRole('button', { name: /实测 DNS 地区.*未检测/ });
   expect(dns.title).toContain('不会启用节点');
+  expect(screen.getByRole('button', { name: '删除节点' })).toBeTruthy();
   expect(screen.getByText('已停用')).toBeTruthy();
   expect(post).toHaveBeenCalledTimes(1);
   fireEvent.click(dns);

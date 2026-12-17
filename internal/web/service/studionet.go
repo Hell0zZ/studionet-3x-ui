@@ -88,7 +88,7 @@ type profile struct {
 }
 type StudioRequest struct {
 	Action, ID, Name, Scope, Filter, Entry, Country, Provider string
-	Strict, ClearOverride                                     bool
+	Strict, ClearOverride, DisableFirst                       bool
 }
 type studioRow struct {
 	Protocol    string         `json:"protocol,omitempty"` // Empty means the original v1 VLESS format.
@@ -573,7 +573,20 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 				found = true
 				l := p.Lines[n.key]
 				if r.Action == "delete" {
-					if n.Enabled || removeStudio(db, owner, n) != nil {
+					// Retire listeners only after the whole transaction commits.
+					// A failed deletion must not leave a live static relay disabled.
+					if r.DisableFirst {
+						if n.RoyalSession != "" || l.RelayProvider == "iproyal" {
+							return errStudio
+						}
+						q := db.Model(&model.Inbound{}).
+							Where("id = ? AND user_id = ? AND node_id IS NULL AND enable = ?", n.InboundID, owner, true).
+							Update("enable", false)
+						if q.Error != nil || q.RowsAffected != 1 {
+							return errStudio
+						}
+					}
+					if removeStudio(db, owner, n) != nil {
 						return errStudio
 					}
 					if err := dropNodeAccess(db, owner, n.ID, v.Grants); err != nil {

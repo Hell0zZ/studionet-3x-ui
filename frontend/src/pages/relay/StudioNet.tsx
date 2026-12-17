@@ -64,7 +64,10 @@ export const health: Record<string, string> = {
   unknown: '待核验',
   stale: '检测过期',
 };
-type EditableNode = Pick<NodeInfo, 'name' | 'type' | 'country' | 'node_id' | 'enabled'> & {
+type EditableNode = Pick<
+  NodeInfo,
+  'name' | 'type' | 'country' | 'node_id' | 'enabled' | 'royal_session'
+> & {
   inbound: string;
   sni?: string;
 };
@@ -436,7 +439,9 @@ export default function StudioNet({
           )}
           {line?.enabled ? (
             <Typography.Text type="secondary">
-              如需删除，请先在节点列表停用，再点击「删除节点」。
+              {line.royal_session
+                ? '如需删除，请先在节点列表停用，再点击「删除节点」。'
+                : '如需删除，请在节点列表点击「删除节点」。'}
             </Typography.Text>
           ) : (
             line && (
@@ -462,6 +467,7 @@ export default function StudioNet({
 export function DeleteNodeButton({
   id,
   name,
+  disableFirst = false,
   busy,
   setBusy,
   setError,
@@ -469,6 +475,7 @@ export function DeleteNodeButton({
 }: {
   id: string;
   name: string;
+  disableFirst?: boolean;
   busy: boolean;
   setBusy: (busy: boolean) => void;
   setError: (error: string) => void;
@@ -481,11 +488,11 @@ export function DeleteNodeButton({
     try {
       const res = await HttpUtil.post(
         '/panel/api/xray/studio',
-        { Action: 'delete', ID: id },
+        { Action: 'delete', ID: id, ...(disableFirst ? { DisableFirst: true } : {}) },
         { silent: true },
       );
       if (!res.success) {
-        setError('删除失败。请确认节点已停用，且专属出站和路由没有被修改或被其他规则引用。');
+        setError('删除失败。请刷新核对节点状态，并检查专属出站和路由是否被修改或被其他规则引用。');
         return;
       }
       await onDeleted();
@@ -497,10 +504,13 @@ export function DeleteNodeButton({
   }
   return (
     <Popconfirm
-      title={'确认删除「' + name + '」？'}
-      description="将移除节点和专属配置，所有用户的该节点链接均会失效。重建同名节点后需重新绑定。此操作无法撤销。"
+      title={(disableFirst ? '确认停用并删除「' : '确认删除「') + name + '」？'}
+      description={
+        (disableFirst ? '所有正在使用该节点的连接将立即断开。' : '') +
+        '该节点将从所有订阅中移除，已分享的链接也会失效。此操作无法撤销。'
+      }
       styles={{ root: { maxWidth: 'min(340px, 92vw)' } }}
-      okText="确认删除"
+      okText={disableFirst ? '停用并删除' : '确认删除'}
       okButtonProps={{ danger: true }}
       cancelText="取消"
       onConfirm={remove}

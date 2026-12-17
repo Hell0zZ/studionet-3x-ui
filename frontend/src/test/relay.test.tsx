@@ -418,10 +418,10 @@ it('checks a node or all nodes only on request and keeps DNS mismatches enabled'
   renderWithProviders(<RelayPage />);
   fireEvent.click(screen.getByRole('button', { name: '节点管理' }));
   await screen.findByText('DNS 国家不符');
-  expect(screen.getByText(/实测 DNS 地区.*泰国/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /^检\s*测$/ })).toBeNull();
   expect(screen.getByText('仅提醒，未停用')).toBeTruthy();
   expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
-  fireEvent.click(screen.getByRole('button', { name: /^检\s*测$/ }));
+  fireEvent.click(screen.getByRole('button', { name: /实测 DNS 地区.*泰国/ }));
   await waitFor(() =>
     expect(screen.getByRole('button', { name: '批量检测' }).hasAttribute('disabled')).toBe(false),
   );
@@ -713,7 +713,7 @@ it('shows the saved flag in the list and editor, searches by Chinese name and sa
   post.mockRestore();
 });
 
-it('keeps DNS overrides out of rename requests and explains the delete prerequisite', async () => {
+it('keeps DNS overrides out of rename requests for a direct node', async () => {
   const get = vi
     .spyOn(HttpUtil, 'get')
     .mockResolvedValue(new Msg(true, '', [{ ...sampleRow, protocol: 'direct', country: '' }]));
@@ -721,7 +721,8 @@ it('keeps DNS overrides out of rename requests and explains the delete prerequis
   renderWithProviders(<RelayPage />);
   fireEvent.click(screen.getByText('节点管理'));
   fireEvent.click(await screen.findByRole('button', { name: /^编\s*辑$/ }));
-  expect(await screen.findByText(/请先在节点列表停用/)).toBeTruthy();
+  const editor = within(await screen.findByRole('dialog'));
+  expect(editor.queryByText(/请先在节点列表停用/)).toBeNull();
   expect(document.querySelector('img.rl-country-flag')).toBeNull();
   fireEvent.change(screen.getByLabelText('节点名称'), { target: { value: '新名称' } });
   fireEvent.click(screen.getByText('保存修改'));
@@ -742,7 +743,8 @@ it('shows the DNS pause reason and keeps manual retest available', async () => {
   renderWithProviders(<RelayPage />);
   fireEvent.click(screen.getByText('节点管理'));
   await screen.findByText('已暂停 · 中国大陆 DNS');
-  fireEvent.click(screen.getByRole('button', { name: /复\s*检/ }));
+  expect(screen.queryByRole('button', { name: /^复\s*检$/ })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /实测 DNS 地区/ }));
   expect(post).toHaveBeenCalledWith(
     '/panel/api/xray/studio',
     { Action: 'check', ID: sampleRow.node_id },

@@ -743,19 +743,11 @@ export default function RelayManager({
                     检测 / 更换 IP
                   </Button>
                 )}
-                {r.enabled && !r.royal_session && (
-                  <Button
-                    title="检测整条线路的连通性、出口 IP 和 DNS"
-                    disabled={busy || checking || !canCheck(r)}
-                    onClick={() => check('check', r.node_id)}
-                  >
-                    {checks.get(r.node_id)?.health === 'paused' ? '复检' : '检测'}
-                  </Button>
-                )}
-                {!r.enabled && (
+                {(!r.royal_session || !r.enabled) && (
                   <DeleteNodeButton
                     id={r.node_id}
                     name={r.label}
+                    disableFirst={r.enabled}
                     busy={busy || checking || applying.has(r.node_id)}
                     setBusy={setBusy}
                     setError={setError}
@@ -773,6 +765,7 @@ export default function RelayManager({
                       name: r.label,
                       country: r.country || '',
                       enabled: r.enabled,
+                      royal_session: r.royal_session,
                       type: r.protocol === 'direct' ? 'server_direct' : 'residential',
                     })
                   }

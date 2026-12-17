@@ -537,28 +537,76 @@ it('discards late subscription links after leaving subscription management', asy
   expect(copy).not.toHaveBeenCalled();
 });
 
+const enabled = {
+  id: 10,
+  label: '在线节点',
+  node_id: 'n10',
+  protocol: 'direct',
+  inbound: 'vless',
+  enabled: true,
+};
+
 it('deletes a disabled node from the node list only after confirmation', async () => {
-  const enabled = {
-    id: 10,
-    label: '在线节点',
-    node_id: 'n10',
-    protocol: 'direct',
-    inbound: 'vless',
-    enabled: true,
-  };
   const disabled = { ...enabled, id: 11, label: '离线节点', node_id: 'n11', enabled: false };
+  const other = { ...disabled, id: 12, label: '静态节点', node_id: 'n12', protocol: 'socks' };
   const get = vi
     .spyOn(HttpUtil, 'get')
-    .mockResolvedValueOnce(new Msg(true, '', [enabled, disabled]))
-    .mockResolvedValueOnce(new Msg(true, '', [enabled]));
+    .mockResolvedValueOnce(new Msg(true, '', [enabled, disabled, other]))
+    .mockResolvedValueOnce(new Msg(true, '', [enabled, other]));
   const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', { Nodes: [] }));
   renderWithProviders(<RelayPage path="/relay#nodes" />);
-  click(await screen.findByText('删除节点'));
+  const offline = within((await screen.findByText(disabled.label)).closest('tr')!);
+  expect(screen.getAllByRole('button', { name: '删除节点' })).toHaveLength(3);
+  expect(screen.queryByRole('button', { name: /^检\s*测$/ })).toBeNull();
+  click(offline.getByText('删除节点'));
   expect(screen.queryByText('编辑节点')).toBeNull();
   expect(post).toHaveBeenCalledTimes(1);
   click(await screen.findByText('确认删除'));
   await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
   expect(post).toHaveBeenCalledWith(path, { Action: 'delete', ID: 'n11' }, { silent: true });
-  expect(screen.queryByText('删除节点')).toBeNull();
-  expect(screen.getByText('在线节点')).toBeTruthy();
+  expect(screen.queryByText(disabled.label)).toBeNull();
+  expect(screen.getByText(enabled.label)).toBeTruthy();
+});
+
+it.each(['direct', 'socks', 'http'])(
+  'requires explicit confirmation before disabling and deleting a live %s node in one request',
+  async (protocol) => {
+    const node = { ...enabled, protocol, health: 'ready' };
+    const get = vi
+      .spyOn(HttpUtil, 'get')
+      .mockResolvedValueOnce(new Msg(true, '', [node]))
+      .mockResolvedValueOnce(new Msg(true, '', []));
+    const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', { Nodes: [node] }));
+    renderWithProviders(<RelayPage path="/relay#nodes" />);
+    const remove = await screen.findByRole('button', { name: '删除节点' });
+    expect(screen.queryByRole('button', { name: /^检\s*测$/ })).toBeNull();
+    click(remove);
+    await screen.findByText('确认停用并删除「在线节点」？');
+    click(screen.getByRole('button', { name: /^取\s*消$/ }));
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+    click(remove);
+    click(await screen.findByRole('button', { name: '停用并删除' }));
+    await waitFor(() => expect(screen.queryByText(node.label)).toBeNull());
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls.map((call) => call[1])).toEqual([
+      { Action: '' },
+      { Action: 'delete', ID: node.node_id, DisableFirst: true },
+      { Action: '' },
+    ]);
+  },
+);
+
+it('keeps the enabled node visible when deletion is rejected', async () => {
+  const node = { ...enabled, protocol: 'socks', health: 'ready' };
+  vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [node]));
+  vi.spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(new Msg(true, '', { Nodes: [node] }))
+    .mockResolvedValueOnce(new Msg(false, '删除失败'));
+  renderWithProviders(<RelayPage path="/relay#nodes" />);
+  click(await screen.findByText('删除节点'));
+  click(await screen.findByText('停用并删除'));
+  await screen.findByText(/删除失败/);
+  expect(screen.getByText(node.label)).toBeTruthy();
+  expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
 });
