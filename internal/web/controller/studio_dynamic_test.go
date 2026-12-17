@@ -20,6 +20,9 @@ const studioNodesURL = "/test/studionet/v1/nodes"
 
 func dynamicSubscription(t *testing.T) (string, service.StudioDynamicRequest) {
 	t.Helper()
+	// Other controller tests leave a stopped core with its own config.
+	// This fixture supplies its own apply callback and an isolated database.
+	t.Cleanup(service.SetXrayProcessForTest(nil))
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	r := service.RelayRequest{Label: "Dynamic", Country: "MY", Protocol: "socks", Provider: "iproyal",
 		Host: "geo.iproyal.com", Port: 12321, Username: "mock-user", Password: "mock-secret_session-Abcd1234_lifetime-30m"}
