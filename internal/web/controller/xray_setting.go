@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -56,6 +57,7 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g.POST("/studio", studioAdmin)
 	g.POST("/relay", a.createRelay)
 	g.POST("/relay/sni", a.changeRelaySNI)
+	g.POST("/relay/diagnose", relayDiagnose)
 	g.POST("/relay/iproyal", a.iproyal)
 	g.POST("/relay/iproyal/session", a.savedRoyal)
 	g.POST("/relay/iproyal/quality", a.royalQuality)
@@ -759,6 +761,19 @@ func studioAdmin(c *gin.Context) {
 	}
 	v, e := service.StudioAdmin(user.Id, req)
 	jsonObj(c, v, e)
+}
+
+func relayDiagnose(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 512)
+	user := session.GetLoginUser(c)
+	var req service.RelayDiagnosis
+	if user == nil || c.ShouldBind(&req) != nil || req.Node == "" || (req.Kind != "dns" && req.Kind != "latency") {
+		jsonObj(c, nil, errors.New("无效请求"))
+		return
+	}
+	result, err := req.Run(c.Request.Context(), user.Id)
+	jsonObj(c, result, err)
 }
 
 func (a *XraySettingController) changeRelaySNI(c *gin.Context) {

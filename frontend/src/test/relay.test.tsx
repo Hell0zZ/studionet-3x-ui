@@ -938,7 +938,7 @@ it('only offers switching for saved IPRoyal nodes and links the measured address
   const actions = changeIP.closest('.rl-actions')!;
   expect(
     Array.from(actions.querySelectorAll('button'), (b) => b.textContent?.replace(/\s/g, '')),
-  ).toEqual(['检测/更换IP', '检测', '编辑', '分享']);
+  ).toEqual(['检测/更换IP', '编辑', '分享']);
   fireEvent.click(changeIP);
   expect(post).toHaveBeenCalledTimes(1);
   expect(screen.getByText('检测当前 IP')).toBeTruthy();
@@ -1026,7 +1026,7 @@ it.each([
       expect(screen.getByText(ip + ' ↗').closest('a')?.href).toBe(lookup);
       expect(screen.getByText('IPRoyal · ' + (next || row.royal_session))).toBeTruthy();
       expect(!!screen.queryByText('198.51.100.1')).toBe(reuseDNS);
-      expect(!!screen.queryByText('201 ms')).toBe(reuseDNS);
+      expect(screen.queryByText('201 ms')).toBeNull();
       expect(!!screen.queryByRole('timer', { hidden: true })).toBe(reuseDNS);
       expect(!!screen.queryByText('已测 IP · 待检 DNS')).toBe(!reuseDNS);
       expect(screen.getByText('192.0.2.9 ↗').closest('a')?.href).toBe(

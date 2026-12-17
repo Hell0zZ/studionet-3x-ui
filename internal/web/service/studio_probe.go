@@ -21,6 +21,8 @@ import (
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/infra/conf"
+	_ "github.com/xtls/xray-core/proxy/http"
+	_ "github.com/xtls/xray-core/proxy/socks"
 	_ "github.com/xtls/xray-core/transport/internet/reality"
 	"gorm.io/gorm"
 )
@@ -49,6 +51,10 @@ func studioClient(c RelayResult, provider string) (*http.Client, func(), error) 
 	if e != nil {
 		return nil, nil, e
 	}
+	return studioOutboundClient(ob, provider)
+}
+
+func studioOutboundClient(ob any, provider string) (*http.Client, func(), error) {
 	raw, _ := json.Marshal(map[string]any{"log": map[string]string{"loglevel": "none"}, "outbounds": []any{ob}})
 	var cfg conf.Config
 	if json.Unmarshal(raw, &cfg) != nil {
@@ -142,6 +148,20 @@ func observedResolver(q *dns.Msg, raw []byte) (string, string) {
 	}
 	return addr, country
 }
+func liveProbeClient(ctx context.Context, n studioItem) (*http.Client, func(), error) {
+	port, closeBridge, err := studioProbeBridge(ctx, n.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	n.credentials.Port = port
+	c, closeClient, err := studioClient(n.credentials, n.DNS.Provider)
+	if err != nil {
+		closeBridge()
+		return nil, nil, err
+	}
+	return c, func() { closeClient(); closeBridge() }, nil
+}
+
 func measureStudio(ctx context.Context, n studioItem) (o Observation) {
 	start := time.Now()
 	o.Fingerprint = n.fp
@@ -150,32 +170,34 @@ func measureStudio(ctx context.Context, n studioItem) (o Observation) {
 		o.Checked = time.Now().UTC().Format(time.RFC3339)
 		o.Millis = int(time.Since(start).Milliseconds())
 	}()
-	port, closeBridge, e := studioProbeBridge(ctx, n.ID)
+	c, closeClient, e := liveProbeClient(ctx, n)
 	if e != nil {
 		o.Failure = "本机检测通道不可用"
-		return
-	}
-	defer closeBridge()
-	n.credentials.Port = port
-	c, closeClient, e := studioClient(n.credentials, n.DNS.Provider)
-	if e != nil {
-		o.Failure = "检测客户端初始化失败"
 		return
 	}
 	defer closeClient()
 	return probeEndpoints(ctx, c, n, &o)
 }
-func probeEndpoints(ctx context.Context, c *http.Client, n studioItem, o *Observation) Observation {
-	raw, e := probeRead(ctx, c, "https://1.1.1.1/cdn-cgi/trace", nil)
-	if e != nil {
-		return *o
+func probeExit(ctx context.Context, c *http.Client) (string, error) {
+	raw, err := probeRead(ctx, c, "https://1.1.1.1/cdn-cgi/trace", nil)
+	if err != nil {
+		return "", err
 	}
 	for _, line := range strings.Split(string(raw), "\n") {
 		k, v, _ := strings.Cut(line, "=")
 		if k == "ip" && net.ParseIP(v) != nil {
-			o.IP = v
+			return v, nil
 		}
 	}
+	return "", nil
+}
+
+func probeEndpoints(ctx context.Context, c *http.Client, n studioItem, o *Observation) Observation {
+	ip, err := probeExit(ctx, c)
+	if err != nil {
+		return *o
+	}
+	o.IP = ip
 	if o.IP == "" {
 		o.Failure = "未获取到出口 IP"
 		return *o
@@ -188,7 +210,7 @@ func probeEndpoints(ctx context.Context, c *http.Client, n studioItem, o *Observ
 	wire, _ := q.Pack()
 	o.Evidence = host
 	o.Failure = "DoH 查询失败"
-	raw, e = probeRead(ctx, c, "https://"+providers[n.DNS.Provider]+"/dns-query", wire)
+	raw, e := probeRead(ctx, c, "https://"+providers[n.DNS.Provider]+"/dns-query", wire)
 	if e != nil {
 		return *o
 	}
@@ -266,6 +288,9 @@ func StudioSweep(ctx context.Context) {
 				studioNextRepair = time.Now().Add(5 * time.Minute)
 				new(XrayService).SetToNeedRestart()
 			}
+			if _, busy := measuringStudio.Load(n.ID); busy {
+				continue
+			}
 			if n.canProbe() && n.Checked == "" && !n.Checking {
 				manualProbes.Store(n.ID, n.fp)
 				n.Checking = true
@@ -286,8 +311,12 @@ func StudioSweep(ctx context.Context) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				defer manualProbes.CompareAndDelete(n.ID, n.fp)
 				defer func() { <-slots }()
+				if _, busy := measuringStudio.LoadOrStore(n.ID, struct{}{}); busy {
+					return
+				}
+				defer measuringStudio.Delete(n.ID)
+				defer manualProbes.CompareAndDelete(n.ID, n.fp)
 				if queued, ok := manualProbes.Load(n.ID); !ok || queued != n.fp {
 					return
 				}
@@ -319,7 +348,10 @@ func storeObservation(owner int, n studioItem, o Observation) error {
 			return e
 		}
 		current, err := p.studioItems(db, []model.Inbound{in}, true)
-		if err != nil || len(current) != 1 || current[0].ID != n.ID || current[0].fp != n.fp || !current[0].canProbe() {
+		if err != nil || len(current) != 1 || current[0].ID != n.ID || current[0].fp != n.fp || current[0].Enabled != n.Enabled {
+			return errStudio
+		}
+		if !current[0].canProbe() && !(n.disabledRoyal() && current[0].disabledRoyal()) {
 			return errStudio
 		}
 		if net.ParseIP(o.IP) != nil {
@@ -338,7 +370,7 @@ func storeObservation(owner int, n studioItem, o Observation) error {
 						l.PausedAt = time.Now().UTC().Format(time.RFC3339)
 					}
 				}
-			} else if region, e := language.ParseRegion(o.ResolverCountry); e == nil && countryPattern.MatchString(o.ResolverCountry) && region.IsCountry() && !region.IsPrivateUse() && net.ParseIP(o.IP) != nil && (o.Failure == "" || o.Failure == "DNS 解析器国家与所选国家不同") {
+			} else if region, e := language.ParseRegion(o.ResolverCountry); n.Enabled && e == nil && countryPattern.MatchString(o.ResolverCountry) && region.IsCountry() && !region.IsPrivateUse() && net.ParseIP(o.IP) != nil && (o.Failure == "" || o.Failure == "DNS 解析器国家与所选国家不同") {
 				l.PausedAt = ""
 				resume = true
 			}

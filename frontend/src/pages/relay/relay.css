@@ -423,6 +423,40 @@
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+.rl-diagnostics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+}
+.rl-diagnostics button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: none;
+  border: 0;
+  padding: 0;
+  min-height: 24px;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  color: var(--rl-blue);
+  cursor: pointer;
+}
+.rl-diagnostics button:first-child {
+  color: var(--rl-muted);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.rl-diagnostics button:enabled:is(:hover, :focus-visible) {
+  color: var(--rl-blue);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.rl-diagnostics button:disabled {
+  cursor: default;
+  color: var(--rl-muted);
+  text-decoration: none;
+}
 .rl-ip-line {
   display: flex;
   align-items: center;

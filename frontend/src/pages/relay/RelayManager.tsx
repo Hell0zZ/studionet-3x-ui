@@ -47,6 +47,100 @@ const endpoint = '/panel/api/xray/relay';
 const pollLimit = 20;
 const pollInterval = 4000;
 const names: Record<string, string> = { direct: '服务器直连', socks: 'SOCKS5', http: 'HTTP' };
+
+// Local state is scoped to one exit and session. A late response for a replaced
+// exit must never be displayed on the new one.
+function RelayDiagnostics({
+  row,
+  info,
+  disabled,
+  check,
+  refresh,
+}: {
+  row: Row;
+  info?: NodeInfo;
+  disabled: boolean;
+  check: () => void;
+  refresh: () => Promise<void>;
+}) {
+  const [pending, setPending] = useState<'dns' | 'latency'>();
+  const [delay, setDelay] = useState<number>();
+  const [failure, setFailure] = useState('');
+  const region = info?.ResolverCountry || info?.resolver_country;
+  const locked = disabled || !!pending;
+  const hint = row.enabled ? '' : '仅测试当前代理，不会启用节点。检测会消耗代理流量。';
+  async function run(kind: 'dns' | 'latency') {
+    if (locked) return;
+    setFailure('');
+    if (kind === 'dns' && !row.royal_session) {
+      check();
+      return;
+    }
+    setPending(kind);
+    if (kind === 'latency') setDelay(undefined);
+    const label = kind === 'dns' ? 'DNS 检测' : '延迟测试';
+    try {
+      const response = await HttpUtil.post<{ millis?: number }>(
+        endpoint + '/diagnose',
+        { node: row.node_id, current: row.royal_session ?? '', kind },
+        { silent: true, timeout: kind === 'dns' ? 35_000 : 15_000 },
+      );
+      const ms = response.obj?.millis;
+      if (!response.success) setFailure(response.msg || label + '失败，请重试。');
+      else if (kind === 'latency') {
+        if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) setDelay(ms);
+        else setFailure('未测得延迟，请重试。');
+      }
+    } catch {
+      setFailure(label + '中断，请重试。');
+    } finally {
+      // A DNS check can change the server-side pause state even on timeout.
+      if (kind === 'dns') await refresh().catch(() => setFailure('无法更新检测结果，请刷新。'));
+      setPending(undefined);
+    }
+  }
+
+  return (
+    <>
+      <div className="rl-diagnostics" aria-live="polite">
+        <button
+          type="button"
+          disabled={locked}
+          title={
+            row.royal_session
+              ? '点击检测当前会话的出口 IP 和 DNS 地区。' + hint
+              : '点击检测整条线路的出口 IP 和 DNS'
+          }
+          onClick={() => run('dns')}
+        >
+          {'实测 DNS 地区 · '}
+          {pending === 'dns' || info?.Checking
+            ? '检测中…'
+            : region
+              ? countryName(region)
+              : info?.checked_at
+                ? '未知'
+                : '未检测'}
+        </button>
+        <button
+          type="button"
+          disabled={locked}
+          title={'点击测试经当前出口访问测试站的 HTTPS 请求耗时。' + hint}
+          onClick={() => run('latency')}
+        >
+          <DashboardOutlined aria-hidden />
+          {pending === 'latency' ? '测试中…' : delay == null ? '测延迟' : '延迟 ' + delay + ' ms'}
+        </button>
+      </div>
+      {failure && (
+        <Typography.Text type="danger" role="status">
+          {failure}
+        </Typography.Text>
+      )}
+    </>
+  );
+}
+
 export default function RelayManager({
   qualitySetting,
   server,
@@ -357,6 +451,7 @@ export default function RelayManager({
           <Button
             type="primary"
             icon={<DashboardOutlined aria-hidden />}
+            title="批量检测出口 IP 和 DNS，跳过已停用节点。延迟需单独点击测试。"
             disabled={busy || checking || !rows.some(canCheck)}
             onClick={() => check('all')}
           >
@@ -484,7 +579,7 @@ export default function RelayManager({
             title: '出口 IP / DNS',
             render: (_, r) => {
               const n = checks.get(r.node_id);
-              const region = n?.ResolverCountry || n?.resolver_country;
+              const disabledRoyal = !!r.royal_session && !r.enabled && n?.health === 'disabled';
               return (
                 <div className="rl-result">
                   <span className="rl-ip-line">
@@ -532,10 +627,23 @@ export default function RelayManager({
                         }
                       />
                     ))}
-                  <Typography.Text type="secondary">
-                    实测 DNS 地区　
-                    {region ? countryName(region) : n?.checked_at ? '未知' : '未检测'}
-                  </Typography.Text>
+                  <RelayDiagnostics
+                    key={[r.node_id, r.royal_session, n?.exit_ip, r.enabled].join(':')}
+                    row={r}
+                    info={n}
+                    disabled={
+                      busy ||
+                      checking ||
+                      !!checkError ||
+                      !r.protocol ||
+                      applying.has(r.node_id) ||
+                      (pendingRoyal && royal?.node_id === r.node_id) ||
+                      (!!n?.royal_session && n.royal_session !== r.royal_session) ||
+                      (!disabledRoyal && !canCheck(r))
+                    }
+                    check={() => check('check', r.node_id)}
+                    refresh={results}
+                  />
                   {n?.Resolver && <Typography.Text type="secondary">{n.Resolver}</Typography.Text>}
                 </div>
               );
@@ -589,7 +697,6 @@ export default function RelayManager({
                     <Tag color={mismatch || n.Failure ? 'orange' : 'green'}>
                       {mismatch ? 'DNS 国家不符' : n.Failure ? '检测异常' : '正常'}
                     </Tag>
-                    {n.Millis != null && n.Millis + ' ms'}
                   </span>
                   {(mismatch || n.Failure) && (
                     <Typography.Text type="warning">
@@ -636,7 +743,7 @@ export default function RelayManager({
                     检测 / 更换 IP
                   </Button>
                 )}
-                {r.enabled ? (
+                {r.enabled && !r.royal_session && (
                   <Button
                     title="检测整条线路的连通性、出口 IP 和 DNS"
                     disabled={busy || checking || !canCheck(r)}
@@ -644,7 +751,8 @@ export default function RelayManager({
                   >
                     {checks.get(r.node_id)?.health === 'paused' ? '复检' : '检测'}
                   </Button>
-                ) : (
+                )}
+                {!r.enabled && (
                   <DeleteNodeButton
                     id={r.node_id}
                     name={r.label}
@@ -684,6 +792,9 @@ export default function RelayManager({
         ]}
       />
       <Typography.Text type="secondary">
+        点击 DNS 地区可复检，点击「测延迟」可查看经出口访问测试站的耗时。
+        {rows.some((r) => r.royal_session) && '已停用的 IPRoyal 节点也可单独测试，会消耗代理流量。'}
+        <br />
         分享地址请填写中转服务器公网 IP 或域名。首次启用或配置变化后检测一次。检测到中国大陆 DNS
         会立即暂停该节点，其他地区不符仅提醒。住宅代理故障时不会切换到直连。
       </Typography.Text>
@@ -711,7 +822,7 @@ export default function RelayManager({
             </Button>
           </Space>
           <Typography.Text type="secondary">
-            检测当前 IP 不会更换会话。检查整条线路和 DNS 请点列表中的「检测」。
+            检测当前 IP 不会更换会话。点击列表中的「实测 DNS 地区」或「测延迟」可分别测试。
           </Typography.Text>
           {probe && royal && (
             <Space orientation="vertical" size={4}>
