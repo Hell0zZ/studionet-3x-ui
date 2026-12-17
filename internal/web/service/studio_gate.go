@@ -7,22 +7,66 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+	"gorm.io/gorm"
 )
 
 // Only the panel owns the public TCP listeners. Xray accepts the original
 // byte stream via Unix sockets (VLESS) or loopback TCP (SS). Revocation closes both halves of
 // every stream for one node without restarting any unrelated worker.
 type studioGate struct {
+	inbound          xray.InboundConfig
+	disabled         bool
 	listener         net.Listener
 	network, socket  string
 	mu               sync.Mutex
 	blocked, retired bool
 	active           map[net.Conn]bool
+}
+
+func (g *studioGate) retire() {
+	if g.listener != nil {
+		g.listener.Close()
+	}
+	g.mu.Lock()
+	g.retired = true
+	g.mu.Unlock()
+	g.setBlocked(true)
+}
+
+func setStudioNodeDisabledLocked(id string, disabled bool) {
+	if g := gates[id]; g != nil {
+		g.mu.Lock()
+		g.disabled = disabled
+		if disabled {
+			for c := range g.active {
+				c.Close()
+			}
+		}
+		g.mu.Unlock()
+		if disabled {
+			cutAccess(func(k accessKey) bool { return k.node != id })
+		} else if !g.blocked {
+			restoreAccessLocked(id)
+		}
+	}
+}
+
+func setStudioDNSBlockedLocked(id string, blocked bool) {
+	if g := gates[id]; g != nil {
+		g.setBlocked(blocked)
+		if blocked {
+			cutAccess(func(k accessKey) bool { return k.node != id })
+		} else if !g.disabled {
+			restoreAccessLocked(id)
+		}
+	}
 }
 
 func (g *studioGate) setBlocked(block bool) {
@@ -39,7 +83,7 @@ func (g *studioGate) setBlocked(block bool) {
 func (g *studioGate) track(c net.Conn) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.blocked || g.retired {
+	if g.blocked || g.retired || g.disabled {
 		return false
 	}
 	g.active[c] = true
@@ -88,18 +132,40 @@ func copyStream(a, b net.Conn) {
 var gates = map[string]*studioGate{} // studioLock
 var gateDir string
 
+// A local backend must not take a public port reserved for a disabled grant
+// or a listener that has not yet been restored during startup.
+func studioLocalSocket(db *gorm.DB) (net.Listener, error) {
+	for range 20 {
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			return nil, err
+		}
+		port := l.Addr().(*net.TCPAddr).Port
+		var count int64
+		q := db.Model(&model.StudioAccess{}).Where("port = ?", port).Count(&count)
+		if q.Error == nil && count == 0 {
+			q = db.Model(&model.Inbound{}).Where("port = ? AND node_id IS NULL", port).Count(&count)
+		}
+		if q.Error == nil && count == 0 {
+			return l, nil
+		}
+		l.Close()
+		if q.Error != nil {
+			return nil, q.Error
+		}
+	}
+	return nil, errStudio
+}
+
 func closeStudioGates() {
 	studioLock.Lock()
 	defer studioLock.Unlock()
 	clearStudioGates()
 }
 func clearStudioGates() {
+	cutAccess(func(accessKey) bool { return false })
 	for id, g := range gates {
-		g.listener.Close()
-		g.mu.Lock()
-		g.retired = true
-		g.mu.Unlock()
-		g.setBlocked(true)
+		g.retire()
 		delete(gates, id)
 	}
 	if gateDir != "" {
@@ -122,6 +188,18 @@ func prepareStudioGates(cfg *xray.Config) (err error) {
 	for i := range cfg.InboundConfigs {
 		in := &cfg.InboundConfigs[i]
 		if in.StudioID == "" {
+			continue
+		}
+		// A concurrent disable/delete may have committed after this configuration
+		// was built. Never let that older snapshot revive a public endpoint.
+		var count int64
+		if e := studioDB().Model(&model.StudioBinding{}).
+			Joins("JOIN inbounds i ON i.id = studio_bindings.inbound AND i.tag = studio_bindings.tag").
+			Where("studio_bindings.node = ? AND i.user_id = ? AND i.enable = ? AND i.port = ? AND i.tag = ?", in.StudioID, in.StudioOwner, true, in.Port, in.Tag).
+			Count(&count).Error; e != nil {
+			return errStudio
+		}
+		if count != 1 {
 			continue
 		}
 		if in.Protocol != "shadowsocks" && gateDir == "" {
@@ -149,8 +227,15 @@ func prepareStudioGates(cfg *xray.Config) (err error) {
 		if e != nil {
 			return e
 		}
-		g := &studioGate{listener: l, blocked: line.PausedAt != "" || line.ResolverCountry == "CN", active: map[net.Conn]bool{}}
+		g := &studioGate{listener: l, inbound: *in, blocked: line.PausedAt != "" || line.ResolverCountry == "CN", active: map[net.Conn]bool{}}
 		gates[in.StudioID] = g
+	}
+	cfg.InboundConfigs = slices.DeleteFunc(cfg.InboundConfigs, func(in xray.InboundConfig) bool {
+		return in.StudioID != "" && gates[in.StudioID] == nil
+	})
+	// Reserve personal listeners before picking ephemeral SS backend ports.
+	if len(gates) > 0 {
+		restoreAccessLocked("")
 	}
 	// Reserve all public ports before choosing private ones. Hold each private
 	// reservation until the config is complete so no two nodes share a port.
@@ -162,7 +247,7 @@ func prepareStudioGates(cfg *xray.Config) (err error) {
 		g := gates[in.StudioID]
 		if in.Protocol == "shadowsocks" {
 			// Xray's SS handler only supports TCP and UDP, not Unix sockets.
-			local, e := net.Listen("tcp4", "127.0.0.1:0")
+			local, e := studioLocalSocket(studioDB())
 			if e != nil {
 				return e
 			}
@@ -182,6 +267,9 @@ func prepareStudioGates(cfg *xray.Config) (err error) {
 func studioProbeBridge(ctx context.Context, id string) (int, func(), error) {
 	studioLock.Lock()
 	g := gates[id]
+	if g != nil && g.disabled {
+		g = nil
+	}
 	studioLock.Unlock()
 	if g == nil {
 		return 0, nil, errors.New("节点检测通道未就绪")

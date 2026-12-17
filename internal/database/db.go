@@ -73,7 +73,7 @@ func allModels() []any {
 		&model.Inbound{},
 		&model.OutboundTraffics{},
 		&model.Setting{},
-		&model.StudioBinding{}, &model.StudioInstance{}, &model.StudioGrant{}, &model.StudioProfile{},
+		&model.StudioBinding{}, &model.StudioInstance{}, &model.StudioGrant{}, &model.StudioProfile{}, &model.StudioAccess{},
 		&model.InboundClientIps{},
 		&xray.ClientTraffic{},
 		&model.HistoryOfSeeders{},

@@ -7,14 +7,25 @@ type StudioInstance struct {
 	CloneSource string
 }
 type StudioGrant struct {
-	CanCopy bool   `gorm:"-"`
-	ID      string `gorm:"primaryKey"`
-	Owner   int    `json:"-" gorm:"index"`
-	Digest  string `json:"-" gorm:"uniqueIndex"`
+	Ports   map[string]int `gorm:"-" json:",omitempty"`
+	CanCopy bool           `gorm:"-"`
+	ID      string         `gorm:"primaryKey"`
+	Owner   int            `json:"-" gorm:"index"`
+	Digest  string         `json:"-" gorm:"uniqueIndex"`
 	Name    string
 	Scope   string
 	Filter  string
 	Enabled bool
+}
+
+// StudioAccess owns one revocable TCP endpoint per subscription and node.
+// Neither the grant token nor a node's administrator secret is stored here.
+type StudioAccess struct {
+	GrantID string `gorm:"primaryKey"`
+	Node    string `gorm:"primaryKey;index"`
+	Port    int    `gorm:"uniqueIndex"`
+	Secret  string `json:"-"`
+	ShortID string `json:"-"`
 }
 type StudioProfile struct {
 	Owner int `gorm:"primaryKey;autoIncrement:false"`

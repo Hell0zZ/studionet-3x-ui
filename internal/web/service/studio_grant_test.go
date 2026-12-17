@@ -1,0 +1,230 @@
+package service
+
+import (
+	"bytes"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+)
+
+func selectedGrant(t *testing.T, owner int, filter string) (id, token string) {
+	t.Helper()
+	v, err := StudioAdmin(owner, StudioRequest{Action: "create", Scope: "selected", Name: "Personal", Filter: filter})
+	if err != nil || v.Token == "" {
+		t.Fatalf("create personal grant: %v", err)
+	}
+	for _, g := range v.Grants {
+		if g.Scope == "selected" && g.Filter == filter && g.Owner == owner {
+			return g.ID, v.Token
+		}
+	}
+	t.Fatal("missing personal grant")
+	return "", ""
+}
+
+func rejectGrantRequest(t *testing.T, owner int, r StudioRequest) {
+	t.Helper()
+	v, err := StudioAdmin(owner, r)
+	if err != errStudio || v.Token != "" || len(v.Grants) != 0 || len(v.Nodes) != 0 {
+		t.Fatalf("owner %d: %s accepted an invalid grant request or returned private data", owner, r.Action)
+	}
+}
+
+func TestStudioGrantOwnership(t *testing.T) {
+	main := studioTestServer(t, 1, 2)
+	second, err := StudioAdmin(2, StudioRequest{Action: "entry", Entry: "other.example.org"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := main.Nodes[0].ID, second.Nodes[0].ID
+	one, token1 := selectedGrant(t, 1, a)
+	two, token2 := selectedGrant(t, 2, b)
+	before := snapshotRows(t, main.Token)
+	for _, action := range []string{"link", "assign", "rename", "rotate", "toggle", "disable", "enable", "revoke"} {
+		for _, req := range []struct {
+			owner      int
+			id, filter string
+		}{{1, two, a}, {2, one, b}, {2, main.Server, b}, {1, "missing", a}} {
+			rejectGrantRequest(t, req.owner, StudioRequest{Action: action, ID: req.id, Name: "Changed", Filter: req.filter})
+		}
+		// The server grant can only be copied or rotated, never converted
+		// into a selected grant or managed as an individual subscription.
+		if action != "link" && action != "rotate" {
+			rejectGrantRequest(t, 1, StudioRequest{Action: action, ID: main.Server, Name: "Changed", Scope: "selected", Filter: a})
+		}
+	}
+	for _, filter := range []string{"", b, a + "," + b, "missing", a + "," + a, a + ","} {
+		rejectGrantRequest(t, 1, StudioRequest{Action: "create", Scope: "selected", Name: "Invalid", Filter: filter})
+		rejectGrantRequest(t, 1, StudioRequest{Action: "assign", ID: one, Name: "Changed", Filter: filter})
+	}
+	rejectGrantRequest(t, 1, StudioRequest{Action: "create", Scope: "server", Name: "Fake main"})
+	for _, tc := range []struct {
+		owner           int
+		id, token, node string
+	}{{1, one, token1, a}, {2, two, token2, b}} {
+		v, err := StudioAdmin(tc.owner, StudioRequest{Action: "link", ID: tc.id})
+		if err != nil || v.Token != tc.token {
+			t.Fatal("rejected request changed a personal link")
+		}
+		rows := snapshotRows(t, tc.token)
+		if len(rows) != 1 || rows[0].ID != tc.node || rows[0].Connection == nil {
+			t.Fatal("personal feed escaped its owner or lost its assigned node")
+		}
+	}
+	if len(before) != 2 || !reflect.DeepEqual(snapshotRows(t, main.Token), before) {
+		t.Fatal("personal operations changed the main subscription")
+	}
+}
+
+func TestStudioGrantReassignment(t *testing.T) {
+	v := studioTestServer(t, 1, 1)
+	a, b := v.Nodes[0].ID, v.Nodes[1].ID
+	id, token := selectedGrant(t, 1, a+","+b)
+	before := snapshotRows(t, token)
+	studioRequest(t, StudioRequest{Action: "assign", ID: id, Name: "Personal", Filter: b})
+	if rows := snapshotRows(t, token); len(before) != 2 || !reflect.DeepEqual(rows, before[1:]) {
+		t.Fatal("removing a membership changed the retained credentials")
+	}
+	studioRequest(t, StudioRequest{Action: "assign", ID: id, Name: "Personal", Filter: a + "," + b})
+	rows := snapshotRows(t, token)
+	if len(rows) != 2 || rows[0].ID != a || !reflect.DeepEqual(rows[1], before[1]) {
+		t.Fatal("reassignment changed the wrong node")
+	}
+	main := snapshotRows(t, v.Token)[0].Connection
+	for _, field := range []string{"uuid", "short_id"} {
+		got := rows[0].Connection[field]
+		if got == nil || got == "" || got == before[0].Connection[field] || got == main[field] {
+			t.Fatalf("reassignment reused or omitted %s", field)
+		}
+	}
+}
+
+func TestStudioGrantDoesNotFollowRecreatedNode(t *testing.T) {
+	v := studioTestServer(t, 1)
+	n := v.Nodes[0]
+	id, token := selectedGrant(t, 1, n.ID)
+	if _, err := new(InboundService).SetPanelInboundEnable(n.InboundID, false); err != nil {
+		t.Fatal(err)
+	}
+	studioRequest(t, StudioRequest{Action: "delete", ID: n.ID})
+	if _, err := sampleRelay(1).Create(1, nil); err != nil {
+		t.Fatal(err)
+	}
+	rows := snapshotRows(t, v.Token)
+	if len(rows) != 1 || rows[0].Name != n.Name || rows[0].ID == n.ID || rows[0].Connection == nil {
+		t.Fatal("expected a fresh node with the same display name")
+	}
+	var g model.StudioGrant
+	if err := studioDB().Where("id = ?", id).Take(&g).Error; err != nil || g.Filter != "" {
+		t.Fatal("removed node retained in selected grant")
+	}
+	var count int64
+	if err := studioDB().Model(&model.StudioAccess{}).Where("grant_id = ?", id).Count(&count).Error; err != nil || count != 0 || len(snapshotRows(t, token)) != 0 {
+		t.Fatal("recreated node inherited personal access")
+	}
+	rejectGrantRequest(t, 1, StudioRequest{Action: "assign", ID: id, Name: "Personal", Filter: n.ID})
+}
+
+func TestStudioGrantRollbackKeepsLiveCredentials(t *testing.T) {
+	v := cutoffFixture(t)
+	for _, g := range gates {
+		g.inbound.StreamSettings = bytes.ReplaceAll(g.inbound.StreamSettings, []byte(defaultRelaySNI+":443"), []byte("127.0.0.1:443"))
+	}
+	a, b := v.Nodes[0].ID, v.Nodes[1].ID
+	id, token := selectedGrant(t, 1, a)
+	key := accessKey{id, a}
+	original := accessEndpoints[key]
+	if original == nil {
+		t.Fatal("no original personal listener")
+	}
+	peer := cutoffStream(t, original.gate, true)
+	before := snapshotRows(t, token)
+	db := studioDB()
+	// Profile persistence happens after the new credentials and listeners
+	// have been staged. A late failure must leave the old ones intact.
+	if err := db.Exec("CREATE TRIGGER fail_grant BEFORE UPDATE ON studio_profiles BEGIN SELECT RAISE(FAIL,'fixture'); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"assign", "rotate", "disable", "revoke"} {
+		rejectGrantRequest(t, 1, StudioRequest{Action: action, ID: id, Name: "Changed", Filter: b})
+		if len(accessEndpoints) != 1 || accessEndpoints[key] != original || peer.SetDeadline(time.Now().Add(time.Second)) != nil {
+			t.Fatalf("failed %s replaced or closed a live endpoint", action)
+		}
+		var stored []model.StudioAccess
+		if err := db.Where("grant_id = ?", id).Find(&stored).Error; err != nil || len(stored) != 1 || stored[0] != original.access {
+			t.Fatalf("failed %s left inconsistent credentials", action)
+		}
+		if studioRequest(t, StudioRequest{Action: "link", ID: id}).Token != token || !reflect.DeepEqual(snapshotRows(t, token), before) {
+			t.Fatalf("failed %s changed the original feed", action)
+		}
+	}
+	if err := db.Exec("DROP TRIGGER fail_grant").Error; err != nil {
+		t.Fatal(err)
+	}
+	studioRequest(t, StudioRequest{Action: "assign", ID: id, Name: "Changed", Filter: b})
+	if accessEndpoints[key] != nil || accessEndpoints[accessKey{id, b}] == nil {
+		t.Fatal("retry did not publish the new membership")
+	}
+}
+
+// A database restore or a missing membership must not strand a live listener.
+func TestStudioGrantMissingRowCutoff(t *testing.T) {
+	for _, action := range []string{"disable", "revoke", "assign", "rotate"} {
+		t.Run(action, func(t *testing.T) {
+			v := cutoffFixture(t)
+			a, b := v.Nodes[0].ID, v.Nodes[1].ID
+			id, token := selectedGrant(t, 1, a)
+			key := accessKey{id, a}
+			old := accessEndpoints[key]
+			if old == nil {
+				t.Fatal("missing personal endpoint")
+			}
+			peer := cutoffStream(t, old.gate, true)
+			if err := studioDB().Where("grant_id = ?", id).Delete(&model.StudioAccess{}).Error; err != nil {
+				t.Fatal(err)
+			}
+			studioRequest(t, StudioRequest{Action: action, Name: "Personal", Filter: b, ID: id})
+			if accessEndpoints[key] == old || peer.SetDeadline(time.Now().Add(time.Second)) == nil {
+				t.Fatal("stranded listener after missing access record")
+			}
+			if action != "assign" {
+				if _, err := StudioSnapshot(token, true); err != ErrStudioAuth {
+					t.Fatal("old token allowed")
+				}
+			}
+		})
+	}
+}
+
+func TestStudioGrantOldSelectionAndStaleRestart(t *testing.T) {
+	v := studioTestServer(t, 1, 1)
+	node := v.Nodes[0]
+	id, token := selectedGrant(t, 1, node.ID)
+	db := studioDB()
+	if err := db.Where("grant_id = ?", id).Delete(&model.StudioAccess{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	old := snapshotRows(t, token)
+	if len(old) != 1 || old[0].Connection == nil || old[0].Connection["uuid"] == node.credentials.UUID {
+		t.Fatal("legacy grant did not migrate to an independent credential")
+	}
+	cfg, err := new(XrayService).GetXrayConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range cfg.InboundConfigs {
+		cfg.InboundConfigs[i].Listen = []byte(`"127.0.0.1"`)
+	}
+	if _, err := new(InboundService).SetPanelInboundEnable(node.InboundID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareStudioGates(cfg); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeStudioGates)
+	if gates[node.ID] != nil || gates[v.Nodes[1].ID] == nil || len(accessEndpoints) != 0 {
+		t.Fatal("stale process config revived the disabled node or dropped an unrelated node")
+	}
+}

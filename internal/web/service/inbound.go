@@ -1948,12 +1948,20 @@ func (s *InboundService) SetInboundSubSortIndex(id int, index int) error {
 }
 
 func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
+	binding, err := studioBindingFor(database.GetDB(), id)
+	if err != nil {
+		return false, err
+	}
+	return s.setInboundEnable(id, enable, binding)
+}
+
+func (s *InboundService) setInboundEnable(id int, enable bool, binding model.StudioBinding) (bool, error) {
 	defer InvalidateSubData()
 	inbound, err := s.GetInbound(id)
 	if err != nil {
 		return false, err
 	}
-	if inbound.Enable == enable {
+	if inbound.Enable == enable && binding.Inbound == 0 {
 		return false, nil
 	}
 	stream := inbound.StreamSettings
@@ -1964,16 +1972,8 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	}
 
 	db := database.GetDB()
-	binding, err := studioBindingFor(db, id)
-	if err != nil {
-		return false, err
-	}
-	if binding.Inbound != 0 {
-		studioLock.Lock()
-		defer studioLock.Unlock()
-	}
 	changed := false
-	if err := runSerializedTx(func(tx *gorm.DB) error {
+	save := func(tx *gorm.DB) error {
 		var stored model.Inbound
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&stored, id).Error; err != nil {
 			return err
@@ -1986,8 +1986,18 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 			return inboundmove.ErrIdentityMismatch
 		}
 		inbound = &stored
+		if binding.Inbound != 0 && (inbound.NodeID != nil || inbound.Tag != binding.Tag) {
+			return inboundmove.ErrIdentityMismatch
+		}
 		if inbound.Enable == enable {
 			return nil
+		}
+		// A deleted ordinary inbound id may have been reassigned to a relay
+		// while this request waited for the writer.
+		if binding.Inbound == 0 {
+			if err := requireUnmanagedInbound(tx, id); err != nil {
+				return err
+			}
 		}
 		// A restored or hand-edited row may reach activation with unchecked ports.
 		if enable && inbound.NodeID == nil {
@@ -2011,16 +2021,17 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 			return (&NodeService{}).MarkNodeDirtyTx(tx, *inbound.NodeID)
 		}
 		return nil
-	}); err != nil {
+	}
+	if binding.Inbound != 0 {
+		return switchStudioInbound(binding, enable, save)
+	}
+	if err := runSerializedTx(save); err != nil {
 		return false, err
 	}
 	if !changed {
 		return false, nil
 	}
 	inbound.Enable = enable
-	if binding.Inbound != 0 {
-		return true, nil
-	}
 	needRestart := false
 	rt, push, _, perr := s.nodePushPlan(inbound)
 	if perr != nil {

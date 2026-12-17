@@ -138,6 +138,7 @@ var studioLock sync.Mutex
 var ErrStudioAuth = errors.New("unauthorized")
 var errStudio = errors.New("请检查公网入口、授权范围或线路参数")
 var countryPattern = regexp.MustCompile("^[A-Z]{2}$")
+var subscriptionName = regexp.MustCompile(`^[\pL\pN_. -]{1,64}$`)
 
 func digest(x string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(x))) }
 func studioDB() *gorm.DB     { return database.GetDB().Session(&gorm.Session{Logger: logger.Discard}) }
@@ -392,7 +393,7 @@ func (p profile) studioItems(db *gorm.DB, rows []model.Inbound, running bool) ([
 		}
 		live, present := active[in.Tag]
 		switch {
-		case !in.Enable && present:
+		case !in.Enable && present && (gates[key] == nil || !gates[key].disabled):
 			n.Health = "offline"
 		case !n.Enabled:
 			n.Health = "disabled"
@@ -411,6 +412,9 @@ func (p profile) studioItems(db *gorm.DB, rows []model.Inbound, running bool) ([
 			if n.Health == "ready" {
 				n.Health = "paused"
 			}
+		}
+		if n.inbound == model.Shadowsocks {
+			n.Protocol = "ss"
 		}
 		items = append(items, n)
 	}
@@ -450,6 +454,9 @@ func studioRead(db *gorm.DB, owner int, running bool, now time.Time) (studioView
 			t := p.linkToken(g)
 			v.Grants[i].CanCopy = t != "" && digest(t) == g.Digest
 		}
+		if e == nil {
+			e = grantPorts(db, v.Grants)
+		}
 	}
 	return v, p, e
 }
@@ -461,6 +468,8 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 		return v, errStudio
 	}
 	running := new(XrayService).IsXrayRunning()
+	var plan accessPlan
+	defer plan.rollback()
 	err := studioDB().Transaction(func(db *gorm.DB) error {
 		var p profile
 		var e error
@@ -497,7 +506,7 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 				return e
 			}
 			r.Name = strings.TrimSpace(r.Name)
-			if !regexp.MustCompile(`^[\pL\pN_. -]{1,64}$`).MatchString(r.Name) || !studioHost(r.Entry) {
+			if !subscriptionName.MatchString(r.Name) || !studioHost(r.Entry) {
 				return errStudio
 			}
 			p.Entry = r.Entry
@@ -552,6 +561,9 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 					if n.Enabled || removeStudio(db, owner, n) != nil {
 						return errStudio
 					}
+					if err := dropNodeAccess(db, owner, n.ID, v.Grants); err != nil {
+						return err
+					}
 					delete(p.Lines, n.key)
 				}
 				if r.Action == "line" {
@@ -589,9 +601,20 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 			if !found {
 				return errStudio
 			}
-		case "link", "create", "rotate", "toggle", "revoke", "rename":
+		case "link", "create", "assign", "rotate", "toggle", "disable", "enable", "revoke", "rename":
+			r.Name = strings.TrimSpace(r.Name)
+			if r.Action == "create" || r.Action == "assign" || r.Action == "rename" {
+				if !subscriptionName.MatchString(r.Name) {
+					return errStudio
+				}
+				for _, existing := range v.Grants {
+					if existing.Scope != "server" && (r.Action == "create" || existing.ID != r.ID) && strings.EqualFold(existing.Name, r.Name) {
+						return errStudio
+					}
+				}
+			}
 			if r.Action == "create" {
-				if p.Entry == "" || !relayLabel.MatchString(r.Name) {
+				if p.Entry == "" {
 					return errStudio
 				}
 				switch r.Scope {
@@ -602,11 +625,6 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 						return errStudio
 					}
 				case "selected":
-					for _, id := range strings.Split(r.Filter, ",") {
-						if !slices.ContainsFunc(v.Nodes, func(n studioItem) bool { return n.ID == id }) {
-							return errStudio
-						}
-					}
 				default:
 					return errStudio
 				}
@@ -616,6 +634,22 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 			}
 			if g.Scope == "server" && r.Action != "rotate" && r.Action != "link" {
 				return errStudio
+			}
+			if r.Action == "assign" || r.Action == "create" && g.Scope == "selected" {
+				if g.Scope != "selected" || r.Filter == "" {
+					return errStudio
+				}
+				valid := map[string]bool{}
+				for _, n := range v.Nodes {
+					valid[n.ID] = !relayApplying(n.InboundID)
+				}
+				for _, id := range strings.Split(r.Filter, ",") {
+					if !valid[id] {
+						return errStudio
+					}
+					delete(valid, id)
+				}
+				g.Filter = r.Filter
 			}
 			switch r.Action {
 			case "link":
@@ -629,10 +663,9 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 				e = db.Delete(&g).Error
 			case "toggle":
 				g.Enabled = !g.Enabled
-			case "rename":
-				if !relayLabel.MatchString(r.Name) {
-					return errStudio
-				}
+			case "enable", "disable":
+				g.Enabled = r.Action == "enable"
+			case "assign", "rename":
 				g.Name = r.Name
 			default:
 				token = p.newLink(&g)
@@ -643,6 +676,9 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 			if e != nil {
 				return e
 			}
+			if e = plan.reconcile(db, g, v.Nodes, r.Action); e != nil {
+				return e
+			}
 		default:
 			return errStudio
 		}
@@ -650,6 +686,15 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 			return e
 		}
 		v, _, e = studioRead(db, owner, running, time.Now())
+		if e == nil && r.Action == "line" {
+			for _, old := range v.Grants {
+				if old.Scope == "country" {
+					if e = plan.reconcile(db, old, v.Nodes, "line"); e != nil {
+						return e
+					}
+				}
+			}
+		}
 		v.Token = token
 		if e == nil && g.Scope == "server" && (r.Action == "saveServer" || r.Action == "rotate") {
 			v.PreviewNodes, e = studioSubscriptionRows(db, v, g, studioFeedOptions{includeSS: true})
@@ -659,6 +704,7 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 	if err != nil {
 		return studioView{}, errStudio
 	}
+	plan.commit()
 	if r.Action == "check" || r.Action == "all" {
 		found := false
 		for _, n := range v.Nodes {
@@ -673,8 +719,10 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 	}
 	if r.Action == "delete" {
 		manualProbes.Delete(r.ID)
-		if running {
-			new(XrayService).SetToNeedRestart()
+		cutAccess(func(k accessKey) bool { return k.node != r.ID })
+		if g := gates[r.ID]; g != nil {
+			g.retire()
+			delete(gates, r.ID)
 		}
 	}
 	if r.Action == "delete" || r.Action == "line" {
@@ -689,6 +737,7 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 type studioFeedOptions struct {
 	includeSS       bool
 	withCredentials bool
+	plan            *accessPlan
 }
 
 // Preview and feed use the same scope and health checks. Only the authenticated feed
@@ -707,6 +756,16 @@ func studioSubscriptionRows(db *gorm.DB, v studioView, g model.StudioGrant, opts
 			v.Nodes = append(v.Nodes, other.Nodes...)
 		}
 	}
+	personal := map[string]model.StudioAccess{}
+	if opts.withCredentials && g.Scope != "server" {
+		var rows []model.StudioAccess
+		if e := db.Where("grant_id = ?", g.ID).Find(&rows).Error; e != nil {
+			return nil, e
+		}
+		for _, a := range rows {
+			personal[a.Node] = a
+		}
+	}
 	nodes := []studioRow{}
 	for _, n := range v.Nodes {
 		// Older plugins reject the complete snapshot on encountering an SS
@@ -722,6 +781,26 @@ func studioSubscriptionRows(db *gorm.DB, v studioView, g model.StudioGrant, opts
 		n.Observed = n.ResolverCountry
 		if opts.withCredentials && n.Enabled && n.Health == "ready" {
 			c := n.credentials
+			if g.Scope != "server" {
+				a, ok := personal[n.ID]
+				var err error
+				// Legacy scopes can acquire new nodes. Never hand out the owner
+				// credential, even on an upgrade or an incomplete assignment.
+				if !ok {
+					a, err = allocateAccess(db, g, n)
+					if err != nil {
+						return nil, err
+					}
+				}
+				c, err = personalCredentials(c, a)
+				parent := gates[n.ID]
+				unavailable := parent == nil && currentXrayProcess() != nil || parent != nil && (parent.disabled || parent.blocked)
+				if err != nil || unavailable || opts.plan == nil || opts.plan.stage(db, a, g.Owner) != nil {
+					n.Health = "offline"
+					nodes = append(nodes, n.studioRow)
+					continue
+				}
+			}
 			if n.inbound == model.Shadowsocks {
 				n.Connection = map[string]any{"server": v.Entry, "port": c.Port, "protocol": "ss", "transport": "tcp", "cipher": c.Method, "password": c.Password, "udp": false}
 			} else {
@@ -747,6 +826,8 @@ func StudioSnapshotFor(token string, running bool, protocols string) (any, error
 	studioLock.Lock()
 	defer studioLock.Unlock()
 	var result any
+	var plan accessPlan
+	defer plan.rollback()
 	e := studioDB().Transaction(func(db *gorm.DB) error {
 		var g model.StudioGrant
 		err := db.Clauses(clause.Locking{Strength: "SHARE"}).Where("digest = ? AND enabled = ?", digest(token), true).First(&g).Error
@@ -761,17 +842,24 @@ func StudioSnapshotFor(token string, running bool, protocols string) (any, error
 		if err != nil || !studioHost(v.Entry) {
 			return errStudio
 		}
-		nodes, err := studioSubscriptionRows(db, v, g, studioFeedOptions{includeSS: includeSS, withCredentials: true})
+		nodes, err := studioSubscriptionRows(db, v, g, studioFeedOptions{includeSS: includeSS, withCredentials: true, plan: &plan})
 		if err != nil {
 			return err
 		}
 		if v.ServerName == "" {
 			v.ServerName = v.Entry
 		}
+		if g.Scope != "server" {
+			v.Server = g.ID
+			v.ServerName += " · " + g.Name
+		}
 		b, _ := json.Marshal([]any{v.ServerName, nodes})
 		result = map[string]any{"schema_version": 1, "server_id": v.Server, "server_name": v.ServerName, "generated_at": now, "expires_at": now.Add(30 * time.Minute), "complete": true, "revision": digest(string(b)), "nodes": nodes}
 		return nil
 	})
+	if e == nil {
+		plan.commit()
+	}
 	return result, e
 }
 

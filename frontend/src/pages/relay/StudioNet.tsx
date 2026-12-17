@@ -29,9 +29,11 @@ import {
   CopyOutlined,
   CheckOutlined,
   SettingOutlined,
+  LockOutlined,
 } from '@ant-design/icons';
 import { HttpUtil } from '@/utils';
 import { copyLink } from './CopyLink';
+import PersonalSubscriptions, { type Grant, type GrantFeedback } from './PersonalSubscriptions';
 
 type DNS = { provider: string; strict: boolean };
 export type NodeInfo = {
@@ -59,14 +61,6 @@ export type NodeInfo = {
   Evidence: string;
   Failure: string;
   Millis: number;
-};
-type Grant = {
-  CanCopy: boolean;
-  ID: string;
-  Name: string;
-  Scope: string;
-  Filter: string;
-  Enabled: boolean;
 };
 type View = {
   PreviewOrigin?: string;
@@ -114,6 +108,7 @@ export default function StudioNet({
     [entry, setEntry] = useState('');
   const [name, setName] = useState('');
   const [notice, setNotice] = useState('');
+  const [grantFeedback, setGrantFeedback] = useState<GrantFeedback>();
   const [sni, setSNI] = useState('');
   const [line, setLine] = useState<EditableNode>(),
     [country, setCountry] = useState(''),
@@ -150,6 +145,7 @@ export default function StudioNet({
     setBusy(true);
     setError('');
     setNotice('');
+    setGrantFeedback(undefined);
     const res = await HttpUtil.post<View>(
       '/panel/api/xray/studio',
       { Action, ...fields },
@@ -157,15 +153,11 @@ export default function StudioNet({
     );
     if (!res.success || !res.obj) {
       setBusy(false);
-      setError(
-        Action === 'delete'
-          ? '删除失败。请确认节点已停用，且专属出站和路由没有被修改或被其他规则引用。'
-          : res.msg || '读取失败，请刷新重试。',
-      );
+      setError(res.msg || '读取失败，请刷新重试。');
       return;
     }
     if (res.obj.Entry) onEntry(res.obj.Entry);
-    if (Action === 'line' || Action === 'delete') {
+    if (Action === 'line') {
       setLine(undefined);
       await reload?.();
       setBusy(false);
@@ -220,11 +212,12 @@ export default function StudioNet({
   const link = url && view?.Token ? url + '#token=' + view.Token : '';
   const preview = view?.PreviewNodes ?? view?.Nodes ?? [];
   const ready = preview.filter((n) => n.health === 'ready').length;
+  const nodeStatus = (n: NodeInfo) =>
+    n.health === 'offline' && view?.Running ? '正在应用' : health[n.health] || '不可用';
   const grants = view && (
     <div className="sn-simple">
       <Typography.Text type="secondary">
-        每台服务器一个订阅链接。「StudioNet 手机管理」v1.0.9 及以上版本可同步 VLESS 和 SS
-        节点，旧版只同步 VLESS。
+        「StudioNet 手机管理」v1.0.9 及以上版本可同步 VLESS 和 SS 节点，旧版只同步 VLESS。
       </Typography.Text>
       <div className="sn-box">
         <label htmlFor="sn-name">
@@ -314,14 +307,40 @@ export default function StudioNet({
           description="本机地址仅在当前电脑有效。"
         />
       )}
+      {view.Entry && (
+        <PersonalSubscriptions
+          grants={(view.Grants ?? []).filter((g) => g.Scope === 'selected' && g.ID !== view.Server)}
+          nodes={view.Nodes ?? []}
+          feedback={grantFeedback}
+          setFeedback={setGrantFeedback}
+          url={url}
+          busy={busy}
+          setBusy={(pending) => {
+            if (pending) {
+              setNotice('');
+              setCopied('');
+              setError('');
+            }
+            setBusy(pending);
+          }}
+          status={nodeStatus}
+          onChange={({ Grants, Nodes }) => {
+            // Personal operations return a different token and no server-wide preview.
+            setView({ ...view, Grants, Nodes });
+          }}
+        />
+      )}
       {link && (
-        <>
+        <section className="sn-owner" aria-label="管理员自用">
           <div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <strong>订阅链接</strong>
+              <strong>
+                <LockOutlined aria-hidden /> 管理员自用 · 全部节点
+              </strong>
               <Popconfirm
-                title="确认重置订阅链接？"
-                description="旧链接将无法再拉取订阅，已下载的节点凭据仍可能有效。请给所有软路由更换链接。"
+                title="确认重置管理员链接？"
+                description="原管理员链接将无法拉取订阅，已下载的节点凭据仍可能有效。个人订阅不受影响。"
+                styles={{ root: { maxWidth: 'min(340px, 92vw)' } }}
                 okText="确认重置"
                 cancelText="取消"
                 okButtonProps={{ danger: true }}
@@ -337,22 +356,30 @@ export default function StudioNet({
                 </Button>
               </Popconfirm>
             </div>
+            <Typography.Text>
+              <strong>请勿分发此链接。</strong>给他人使用时请新建个人订阅。
+            </Typography.Text>
             <div className="sn-row">
-              <Input
+              <Input.Password
                 aria-label="订阅链接"
+                autoComplete="off"
                 value={link}
                 readOnly
                 onFocus={(e) => e.target.select()}
               />
               <Button
-                type="primary"
                 disabled={busy}
                 icon={
                   copied === 'ok' ? <CheckOutlined aria-hidden /> : <CopyOutlined aria-hidden />
                 }
-                onClick={async () => setCopied((await copyLink(link)) ? 'ok' : 'error')}
+                onClick={async () => {
+                  setBusy(true);
+                  setGrantFeedback(undefined);
+                  setCopied((await copyLink(link)) ? 'ok' : 'error');
+                  setBusy(false);
+                }}
               >
-                {copied === 'ok' ? '已复制' : '复制订阅链接'}
+                {copied === 'ok' ? '已复制' : '复制管理员链接'}
               </Button>
             </div>
           </div>
@@ -364,7 +391,7 @@ export default function StudioNet({
             将链接粘贴到软路由的「StudioNet 手机管理」。通常约 30
             分钟同步一次，修改节点后可在软路由点击「立即同步」。
           </Typography.Text>
-        </>
+        </section>
       )}
       {view.ServerName && (
         <div>
@@ -377,12 +404,7 @@ export default function StudioNet({
                 {n.name} · {n.protocol === 'ss' ? 'SS' : 'VLESS'}
                 {' · '}
                 {n.type === 'server_direct' ? '直连' : <CountryLabel code={n.country} />}
-                {n.health === 'ready'
-                  ? ''
-                  : ' · ' +
-                    (n.health === 'offline' && view.Running
-                      ? '正在应用'
-                      : health[n.health] || '不可用')}
+                {n.health === 'ready' ? '' : ' · ' + nodeStatus(n)}
               </Tag>
             ))}
           </div>
@@ -392,6 +414,7 @@ export default function StudioNet({
         <Button
           type="text"
           icon={<SettingOutlined aria-hidden />}
+          disabled={busy}
           onClick={() => setAdvanced(true)}
         >
           高级设置
@@ -445,15 +468,17 @@ export default function StudioNet({
               >
                 修改公网地址
               </Button>
-              {view?.Grants?.filter((g) => g.ID !== view.Server).map((g) => (
-                <Popconfirm
-                  key={g.ID}
-                  title="确认停用这个旧版订阅？"
-                  onConfirm={() => run('revoke', { ID: g.ID })}
-                >
-                  <Button danger>移除旧订阅 · {g.Name}</Button>
-                </Popconfirm>
-              ))}
+              {view?.Grants?.filter((g) => g.ID !== view.Server && g.Scope !== 'selected').map(
+                (g) => (
+                  <Popconfirm
+                    key={g.ID}
+                    title="确认停用这个旧版订阅？"
+                    onConfirm={() => run('revoke', { ID: g.ID })}
+                  >
+                    <Button danger>移除旧订阅 · {g.Name}</Button>
+                  </Popconfirm>
+                ),
+              )}
               <Button loading={busy} onClick={() => run()}>
                 刷新
               </Button>
@@ -568,28 +593,78 @@ export default function StudioNet({
           )}
           {line?.enabled ? (
             <Typography.Text type="secondary">
-              如需删除，请先在节点列表停用，再打开「编辑」。
+              如需删除，请先在节点列表停用，再点击「删除节点」。
             </Typography.Text>
           ) : (
-            <Popconfirm
-              title={'确认删除「' + line?.name + '」？'}
-              description={
-                line?.inbound === 'shadowsocks'
-                  ? '删除后 SS 链接失效。重建同名节点后，需在软路由重新绑定。此操作无法撤销。'
-                  : '将移除节点及其专属配置，无法撤销。重建同名节点后，需在软路由重新绑定。'
-              }
-              okText="确认删除"
-              okButtonProps={{ danger: true }}
-              cancelText="取消"
-              onConfirm={() => run('delete', { ID: line?.node_id })}
-            >
-              <Button danger disabled={busy}>
-                删除节点
-              </Button>
-            </Popconfirm>
+            line && (
+              <DeleteNodeButton
+                id={line.node_id}
+                name={line.name}
+                busy={busy}
+                setBusy={setBusy}
+                setError={setError}
+                onDeleted={async () => {
+                  setLine(undefined);
+                  await reload?.();
+                }}
+              />
+            )
           )}
         </Space>
       </Modal>
     </>
+  );
+}
+
+export function DeleteNodeButton({
+  id,
+  name,
+  busy,
+  setBusy,
+  setError,
+  onDeleted,
+}: {
+  id: string;
+  name: string;
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
+  setError: (error: string) => void;
+  onDeleted: () => Promise<void>;
+}) {
+  async function remove() {
+    if (!id || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const res = await HttpUtil.post(
+        '/panel/api/xray/studio',
+        { Action: 'delete', ID: id },
+        { silent: true },
+      );
+      if (!res.success) {
+        setError('删除失败。请确认节点已停用，且专属出站和路由没有被修改或被其他规则引用。');
+        return;
+      }
+      await onDeleted();
+    } catch {
+      setError('请求中断，请刷新后核对节点状态。');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Popconfirm
+      title={'确认删除「' + name + '」？'}
+      description="将移除节点和专属配置，所有用户的该节点链接均会失效。重建同名节点后需重新绑定。此操作无法撤销。"
+      styles={{ root: { maxWidth: 'min(340px, 92vw)' } }}
+      okText="确认删除"
+      okButtonProps={{ danger: true }}
+      cancelText="取消"
+      onConfirm={remove}
+    >
+      <Button danger disabled={!id || busy}>
+        删除节点
+      </Button>
+    </Popconfirm>
   );
 }

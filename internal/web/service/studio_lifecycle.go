@@ -36,13 +36,6 @@ func requireUnmanagedInbound(db *gorm.DB, id int) error {
 
 // A failed profile write must also roll back the enable flag.
 func resetStudioCheck(tx *gorm.DB, in *model.Inbound, binding model.StudioBinding) error {
-	if relayApplying(in.Id) {
-		return errRelayPending
-	}
-	var current model.StudioBinding
-	if err := tx.Where("inbound = ? AND node = ? AND tag = ?", in.Id, binding.Node, in.Tag).Take(&current).Error; err != nil {
-		return err
-	}
 	p, err := getProfile(tx, in.UserId)
 	if err != nil {
 		return err
@@ -56,43 +49,102 @@ func resetStudioCheck(tx *gorm.DB, in *model.Inbound, binding model.StudioBindin
 	return saveProfile(tx, in.UserId, p)
 }
 
-// Apply the full managed configuration before confirming a manual switch.
+// A retained listener is reusable only while its client, route and outbound
+// still match the database. DNS-paused nodes keep their independent block.
+func studioGateMatchesLocked(b model.StudioBinding) bool {
+	g := gates[b.Node]
+	if g == nil {
+		return false
+	}
+	if proc := currentXrayProcess(); proc != nil {
+		cfg := proc.GetConfig()
+		if !proc.IsRunning() || cfg == nil {
+			return false
+		}
+		found := false
+		for _, live := range cfg.InboundConfigs {
+			if live.Tag == b.Tag && live.StudioID == b.Node && live.StudioSocket == g.socket {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	db := studioDB()
+	var in model.Inbound
+	if db.First(&in, b.Inbound).Error != nil || !in.Enable {
+		return false
+	}
+	p, err := getProfile(db, in.UserId)
+	if err != nil {
+		return false
+	}
+	items, err := p.studioItems(db, []model.Inbound{in}, true)
+	return err == nil && len(items) == 1 && items[0].ID == b.Node && items[0].canProbe()
+}
+
+// Enter the writer before taking the lifecycle locks. Traffic maintenance
+// itself may need the Xray lock, and Xray prepares listeners under studioLock.
+func switchStudioInbound(b model.StudioBinding, enable bool, save func(*gorm.DB) error) (bool, error) {
+	var needRestart bool
+	err := submitTrafficWrite(func() error {
+		if enable {
+			// A restart in progress may have built its config while this node
+			// was off. Wait for its final listener set before deciding to reuse.
+			lock.Lock()
+			defer lock.Unlock()
+		}
+		studioLock.Lock()
+		defer studioLock.Unlock()
+		if relayApplying(b.Inbound) {
+			return errRelayPending
+		}
+		if err := studioDB().Transaction(func(tx *gorm.DB) error {
+			if err := database.LockPostgresWriter(tx); err != nil {
+				return err
+			}
+			var current model.StudioBinding
+			if err := tx.Where("inbound = ? AND node = ? AND tag = ?", b.Inbound, b.Node, b.Tag).Take(&current).Error; err != nil {
+				return err
+			}
+			return save(tx)
+		}); err != nil {
+			return err
+		}
+		needRestart = gates[b.Node] == nil || enable && !studioGateMatchesLocked(b)
+		setStudioNodeDisabledLocked(b.Node, !enable || needRestart)
+		return nil
+	})
+	return needRestart, err
+}
+
+// Disabling a managed node never needs to replace Xray. Only an enable
+// without a matching retained listener needs the full configuration.
 func (s *InboundService) SetPanelInboundEnable(id int, enable bool) (bool, error) {
 	b, err := studioBindingFor(database.GetDB(), id)
 	if err != nil {
 		return false, err
 	}
-	if b.Inbound == 0 {
-		return s.SetInboundEnable(id, enable)
+	needRestart, err := s.setInboundEnable(id, enable, b)
+	if err != nil || b.Inbound == 0 {
+		return needRestart, err
 	}
-	if relayApplying(id) {
-		return false, errRelayPending
-	}
-	if _, err = s.SetInboundEnable(id, enable); err != nil {
-		return false, err
-	}
-	core := new(XrayService)
-	if !core.IsXrayRunning() && !enable {
+	if !enable || !needRestart {
 		return false, nil
 	}
+	core := new(XrayService)
 	if err = core.RestartXray(false); err != nil {
 		core.SetToNeedRestart()
 		return false, errors.New("设置已保存，但内核应用失败，请刷新并检查 Xray 状态")
 	}
-	active := false
-	if proc := currentXrayProcess(); proc != nil && proc.IsRunning() {
-		if cfg := proc.GetConfig(); cfg != nil {
-			for _, in := range cfg.InboundConfigs {
-				if in.Tag == b.Tag {
-					active = true
-					break
-				}
-			}
-		}
-	}
-	if active != enable {
+	studioLock.Lock()
+	defer studioLock.Unlock()
+	if !studioGateMatchesLocked(b) {
 		return false, errors.New("设置已保存，节点尚未生效，请检查内核和专属路由")
 	}
+	setStudioNodeDisabledLocked(b.Node, false)
 	return false, nil
 }
 

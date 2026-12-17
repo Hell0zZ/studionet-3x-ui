@@ -108,6 +108,9 @@ func InitStudio(source string) error {
 		if inst.Server != source {
 			return errStudio
 		}
+		if e = db.Where("1=1").Delete(&model.StudioAccess{}).Error; e != nil {
+			return e
+		}
 		if e = db.Where("1=1").Delete(&model.StudioGrant{}).Error; e != nil {
 			return e
 		}

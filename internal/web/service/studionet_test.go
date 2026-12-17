@@ -85,7 +85,7 @@ func TestStudioLifecycle(t *testing.T) {
 		t.Fatal("unchecked node missing")
 	}
 	mockReady(t, n)
-	if a := snapshotRows(t, token); len(a) != 1 || a[0].Connection["uuid"] != c.UUID {
+	if a := snapshotRows(t, token); len(a) != 1 || a[0].Connection["uuid"] == nil || a[0].Connection["uuid"] == c.UUID {
 		t.Fatal("ready missing", a[0].Health)
 	}
 	country := studioRequest(t, StudioRequest{Action: "create", Name: "country", Scope: "country", Filter: "MY"})

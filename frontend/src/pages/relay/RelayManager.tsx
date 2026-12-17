@@ -4,7 +4,7 @@ import { RoyalQuality, lookupURL, type RoyalInfo } from './RoyalQuality';
 import QualitySwitch, { type QualitySetting } from './QualitySwitch';
 import { countryName } from './countries';
 import { CountryLabel } from './CountrySelect';
-import StudioNet, { type NodeEditor, type NodeInfo, health } from './StudioNet';
+import StudioNet, { DeleteNodeButton, type NodeEditor, type NodeInfo, health } from './StudioNet';
 import { useCallback, useEffect, useState, useRef } from 'react';
 import {
   Alert,
@@ -636,13 +636,24 @@ export default function RelayManager({
                     检测 / 更换 IP
                   </Button>
                 )}
-                <Button
-                  title="检测整条线路的连通性、出口 IP 和 DNS"
-                  disabled={busy || checking || !canCheck(r)}
-                  onClick={() => check('check', r.node_id)}
-                >
-                  {checks.get(r.node_id)?.health === 'paused' ? '复检' : '检测'}
-                </Button>
+                {r.enabled ? (
+                  <Button
+                    title="检测整条线路的连通性、出口 IP 和 DNS"
+                    disabled={busy || checking || !canCheck(r)}
+                    onClick={() => check('check', r.node_id)}
+                  >
+                    {checks.get(r.node_id)?.health === 'paused' ? '复检' : '检测'}
+                  </Button>
+                ) : (
+                  <DeleteNodeButton
+                    id={r.node_id}
+                    name={r.label}
+                    busy={busy || checking || applying.has(r.node_id)}
+                    setBusy={setBusy}
+                    setError={setError}
+                    onDeleted={load}
+                  />
+                )}
                 <Button
                   icon={<EditOutlined aria-hidden />}
                   disabled={!r.node_id || busy || applying.has(r.node_id) || !r.protocol}
@@ -794,6 +805,12 @@ export default function RelayManager({
       >
         {selected && (
           <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+            <Alert
+              showIcon
+              type="warning"
+              title="这是管理员的节点凭据"
+              description="停用个人订阅后，此链接仍可使用。要分给别人，请在「订阅管理」创建个人订阅。"
+            />
             <QRCode type="svg" size={220} color="#111" bgColor="#fff" value={selected.link} />
             <CopyLink {...selected} />
             {selected.yaml && (

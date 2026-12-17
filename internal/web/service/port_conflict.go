@@ -290,6 +290,15 @@ func (s *InboundService) checkPortConflict(inbound *model.Inbound, ignoreId int)
 
 func checkPortConflictTx(db *gorm.DB, inbound *model.Inbound, ignoreId int) (*portConflictDetail, error) {
 	newBits := inboundTransports(inbound.Protocol, inbound.StreamSettings, inbound.Settings)
+	if inbound.NodeID == nil && newBits&transportTCP != 0 {
+		var count int64
+		if err := db.Model(&model.StudioAccess{}).Where("port = ?", inbound.Port).Count(&count).Error; err != nil {
+			return nil, err
+		}
+		if count > 0 {
+			return &portConflictDetail{Tag: "studionet-subscription", Port: inbound.Port, Transports: transportTCP}, nil
+		}
+	}
 
 	// The internal Xray API inbound (tag "api", loopback TCP) isn't a DB row,
 	// so a local user inbound reusing its port would leave Xray binding the

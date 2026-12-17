@@ -40,7 +40,7 @@ func migrationModels() []any {
 	return []any{
 		&model.User{},
 		&model.Setting{},
-		&model.StudioBinding{}, &model.StudioInstance{}, &model.StudioGrant{}, &model.StudioProfile{},
+		&model.StudioBinding{}, &model.StudioInstance{}, &model.StudioGrant{}, &model.StudioProfile{}, &model.StudioAccess{},
 		&model.HistoryOfSeeders{},
 		&model.Node{},
 		&model.ApiToken{},
