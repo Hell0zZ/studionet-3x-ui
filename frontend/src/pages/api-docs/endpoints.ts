@@ -3142,14 +3142,28 @@ export const sections: readonly Section[] = [
         summary: 'Read private connection parameters for a single quick relay.',
       },
       {
+        method: 'GET',
+        path: '/panel/api/xray/relay/:id/proxy',
+        summary:
+          'Read the upstream settings for an owned relay by node ID. The response includes the full proxy password and the revision required to save changes. Do not cache or log it.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/xray/relay/proxy',
+        summary:
+          'Update the upstream using the node ID, revision, relay settings and full password. Empty passwords are rejected. Changing only the IPRoyal lifetime keeps the original session start and recalculates the estimated expiry.',
+      },
+      {
         method: 'POST',
         path: '/panel/api/xray/relay',
-        summary: 'Create a VLESS REALITY relay. SOCKS5 and HTTP require a supported country code (country). Omit country for server-direct.',
+        summary:
+          'Create a VLESS REALITY or Shadowsocks relay. SOCKS5 and HTTP require a supported country code (country). Omit country for server-direct.',
       },
       {
         method: 'POST',
         path: '/panel/api/xray/studio',
-        summary: 'Manage StudioNet policies, line verification and read-only grants. HTTP and HTTPS are supported.',
+        summary:
+          'Manage StudioNet policies, line verification and read-only grants. HTTP and HTTPS are supported.',
       },
       {
         method: 'GET',
