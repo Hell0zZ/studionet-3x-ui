@@ -18,8 +18,12 @@ import (
 var royalID = regexp.MustCompile("^[A-Za-z0-9]{8}$")
 var errRoyal = errors.New("IPRoyal 节点或会话已变化，请刷新后重试")
 
+func (r RelayRequest) royalGateway() bool {
+	return strings.EqualFold(r.Host, "geo.iproyal.com") && r.Port == 12321 && (r.Protocol == "socks" || r.Protocol == "http")
+}
+
 func (r RelayRequest) RoyalSession() string {
-	if !strings.EqualFold(r.Host, "geo.iproyal.com") || r.Port != 12321 || (r.Protocol != "socks" && r.Protocol != "http") || strings.Count(r.Password, "_session-") != 1 {
+	if !r.royalGateway() || strings.Count(r.Password, "_session-") != 1 {
 		return ""
 	}
 	_, suffix, _ := strings.Cut(r.Password, "_session-")
@@ -31,7 +35,7 @@ func (r RelayRequest) RoyalSession() string {
 }
 func (r RelayRequest) providerSession(l *StudioLine) string {
 	// Legacy nodes predate the selector. Only infer a provider for the exact gateway.
-	if l == nil || (l.RelayProvider != "" && l.RelayProvider != "iproyal") {
+	if l == nil || l.IPTypeOverride == "static" || (l.RelayProvider != "" && l.RelayProvider != "iproyal") {
 		return ""
 	}
 	return r.RoyalSession()

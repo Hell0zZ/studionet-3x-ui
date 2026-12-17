@@ -46,9 +46,17 @@ import RelayManager from './RelayManager';
 import StudioNet, { type SubscriptionDraft } from './StudioNet';
 import CopyLink from './CopyLink';
 import { shareNode, type RelayNode } from './share';
-import { parseProxy } from './parse';
+import IPTypeTag, { IPTypeSelect } from './IPTypeTag';
+import {
+  parseProxy,
+  proxyIPType,
+  royalGateway,
+  royalSession,
+  type IPChoice,
+  type IPType,
+} from './parse';
 
-type Result = RelayNode & { running: boolean };
+type Result = RelayNode & { running: boolean; ip_type?: IPType };
 
 export default function RelayPage() {
   const { isDark, isUltra, antdThemeConfig } = useTheme();
@@ -91,6 +99,11 @@ export function RelayContent() {
   const label = Form.useWatch('label', form);
   const host = Form.useWatch('host', form);
   const port = Form.useWatch('port', form);
+  const username = Form.useWatch('username', form);
+  const password = Form.useWatch('password', form);
+  const [manualType, setManualType] = useState<IPChoice>();
+  const detected = proxyIPType({ host, port, username, password });
+  const ipType = manualType ?? detected;
   const protocol = Form.useWatch('protocol', form);
   const inbound = Form.useWatch('inbound', form);
   const [provider, setProvider] = useState('auto');
@@ -105,6 +118,7 @@ export function RelayContent() {
   function reset() {
     form.resetFields();
     setProvider('auto');
+    setManualType(undefined);
     setParsed(false);
     setResult(null);
     setError('');
@@ -114,6 +128,7 @@ export function RelayContent() {
     form.resetFields(['password']);
     setError('');
     const proxy = parseProxy(raw, setError);
+    setManualType(undefined);
     setParsed(Boolean(proxy));
     form.setFieldsValue(proxy || { host: '', port: null, username: '', password: '' });
     if (proxy && /^http:\/\//i.test(raw.trim())) form.setFieldValue('protocol', 'http');
@@ -132,11 +147,12 @@ export function RelayContent() {
     if (
       !direct &&
       provider === 'iproyal' &&
-      (String(data.host).toLowerCase() !== 'geo.iproyal.com' ||
-        Number(data.port) !== 12321 ||
-        !/_session-[a-zA-Z0-9]{8}(?:_|$)/.test(String(data.password)))
+      (!royalGateway(String(data.host), Number(data.port)) ||
+        (String(data.password).includes('_session-') && !royalSession(String(data.password))))
     ) {
-      setError('请选择正确的服务商。IPRoyal 动态住宅需要 geo.iproyal.com:12321 和 8 位会话号。');
+      setError(
+        'IPRoyal 动态住宅请使用 geo.iproyal.com:12321。会话号可省略，填写时需为 8 位字母或数字。',
+      );
       return;
     }
     setBusy(true);
@@ -145,7 +161,12 @@ export function RelayContent() {
     try {
       const request = direct
         ? { protocol: 'direct', inbound, label: '服务器直连' }
-        : { ...data, ...(provider === 'auto' ? {} : { provider }), inbound };
+        : {
+            ...data,
+            ...(provider === 'auto' ? {} : { provider }),
+            ...(manualType && { ip_type: manualType }),
+            inbound,
+          };
       const msg = await HttpUtil.post<Result>('/panel/api/xray/relay', request, { silent: true });
       if (!msg.success || !msg.obj) setError(msg.msg || '创建失败');
       else {
@@ -153,6 +174,7 @@ export function RelayContent() {
         form.resetFields();
         form.setFieldValue('inbound', inbound);
         setProvider('auto');
+        setManualType(undefined);
         if (manualServer === undefined) {
           const saved = await HttpUtil.post<{ Entry: string }>(
             '/panel/api/xray/studio',
@@ -320,20 +342,33 @@ export function RelayContent() {
             {!direct && (
               <>
                 <div className="rl-import">
-                  <Space wrap>
-                    <label htmlFor="relay-source">快速导入</label>
-                    <Select
-                      aria-label="代理服务商"
-                      value={provider}
-                      onChange={setProvider}
-                      style={{ width: 190 }}
-                      options={[
-                        { value: 'auto', label: '服务商 · 自动识别' },
-                        { value: 'iproyal', label: 'IPRoyal 动态住宅' },
-                        { value: 'generic', label: '其他服务商（通用）' },
-                      ]}
-                    />
-                  </Space>
+                  <label htmlFor="relay-source">快速导入</label>
+                  <Select
+                    aria-label="代理服务商"
+                    value={provider}
+                    onChange={setProvider}
+                    className="rl-provider"
+                    options={[
+                      { value: 'auto', label: '服务商 · 自动识别' },
+                      { value: 'iproyal', label: 'IPRoyal 动态住宅' },
+                      { value: 'generic', label: '其他服务商（通用）' },
+                    ]}
+                  />
+                  <IPTypeSelect
+                    detected={detected}
+                    manual={manualType}
+                    onChange={(choice) => {
+                      setManualType(choice);
+                      setResult(null);
+                      setError('');
+                    }}
+                  />
+                  {ipType === 'dynamic' &&
+                    royalGateway(host, port) &&
+                    password &&
+                    !password.includes('_session-') && (
+                      <Typography.Text type="secondary">按请求轮换</Typography.Text>
+                    )}
                   <Popover
                     trigger="click"
                     placement="bottomRight"
@@ -431,7 +466,14 @@ export function RelayContent() {
                     />
                   </Form.Item>
                 </div>
-                {provider !== 'generic' && (
+                {manualType && detected && manualType !== detected && (
+                  <Alert
+                    type="info"
+                    showIcon
+                    title="已手动选择 IP 类型。此设置只影响面板功能，不能改变服务商的实际出口。"
+                  />
+                )}
+                {provider !== 'generic' && ipType !== 'static' && (
                   <Royal lock={setTesting} qualitySetting={qualitySetting} />
                 )}
               </>
@@ -470,10 +512,13 @@ export function RelayContent() {
               }
             >
               <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-                <Typography.Text>
-                  {result.label} · {'method' in result ? 'Shadowsocks（SS）' : 'VLESS'} · TCP{' '}
-                  {result.port}
-                </Typography.Text>
+                <Space wrap>
+                  <Typography.Text>
+                    {result.label} · {'method' in result ? 'Shadowsocks（SS）' : 'VLESS'} · TCP{' '}
+                    {result.port}
+                  </Typography.Text>
+                  <IPTypeTag type={result.ip_type} />
+                </Space>
                 <label htmlFor="share-server">服务器公网 IP 或域名</label>
                 <Input
                   id="share-server"

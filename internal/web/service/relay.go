@@ -28,6 +28,7 @@ var exitCountry = regexp.MustCompile("^(" + strings.Join(relayCountries, "|") + 
 
 type RelayRequest struct {
 	Provider string `form:"provider"`
+	IPType   string `form:"ip_type" json:"ip_type"`
 	Country  string `form:"country"`
 	Inbound  string `form:"inbound"`
 	Label    string `form:"label"`
@@ -43,6 +44,7 @@ type RelayResult struct {
 	PublicKey string `json:"publicKey,omitempty"`
 	ShortID   string `json:"shortId,omitempty"`
 	SNI       string `json:"sni,omitempty"`
+	IPType    string `json:"ip_type,omitempty"`
 	Port      int    `json:"port"`
 	Username  string `json:"username"`
 	Password  string `json:"password"`
@@ -72,7 +74,16 @@ var errRelayDirect = errors.New("请先恢复名为 direct 的 freedom 直连出
 var errRelaySave = errors.New("中转创建失败，请检查配置和可用端口")
 
 func (r RelayRequest) valid() bool {
-	if r.Provider != "" && r.Provider != "generic" && (r.Provider != "iproyal" || r.RoyalSession() == "") {
+	if override, ok := relayIPTypeOverride(r.IPType); !ok || (r.Protocol == "direct" && override != "") {
+		return false
+	}
+	switch r.Provider {
+	case "", "generic":
+	case "iproyal":
+		if !r.royalGateway() || (strings.Contains(r.Password, "_session-") && r.RoyalSession() == "") {
+			return false
+		}
+	default:
 		return false
 	}
 	if !relayLabel.MatchString(r.Label) || (r.Inbound != "" && r.Inbound != string(model.VLESS) && r.Inbound != string(model.Shadowsocks)) {
@@ -81,10 +92,13 @@ func (r RelayRequest) valid() bool {
 	if r.Protocol == "direct" {
 		return r.Country == "" && r.Host == "" && r.Username == "" && r.Password == "" && r.Port == 0
 	}
-	return exitCountry.MatchString(r.Country) && (r.Protocol == "socks" || r.Protocol == "http") &&
-		r.Port > 0 && r.Port <= 65535 && len(r.Host) <= 253 && (net.ParseIP(r.Host) != nil || relayHost.MatchString(r.Host)) &&
+	return exitCountry.MatchString(r.Country) && r.validEndpoint()
+}
+
+func (r RelayRequest) validEndpoint() bool {
+	return (r.Protocol == "socks" || r.Protocol == "http") && r.Port > 0 && r.Port <= 65535 && studioHost(r.Host) &&
 		len(r.Username) > 0 && len(r.Username) <= 255 && len(r.Password) > 0 && len(r.Password) <= 255 &&
-		!strings.ContainsFunc(r.Username+r.Password, unicode.IsControl) && !strings.Contains(r.Username, ":")
+		!strings.ContainsFunc(r.Username, unicode.IsControl) && !strings.ContainsFunc(r.Password, unicode.IsControl) && !strings.Contains(r.Username, ":")
 }
 
 func (r RelayRequest) outbound(tag string) json.RawMessage {
@@ -230,6 +244,7 @@ func (r RelayRequest) Create(userID int, apply func() error) (*RelayResult, erro
 		tag = "server-direct"
 	}
 	result := &RelayResult{Running: apply != nil}
+	result.IPType, _, _ = r.ipTypes()
 	in := model.Inbound{UserId: userID, Remark: r.Label, Tag: "in-" + tag, Enable: true, Sniffing: `{"enabled":false}`}
 	defer func() { applyingRelayID.Store(0) }()
 	client, err := r.configureInbound(&in, result)

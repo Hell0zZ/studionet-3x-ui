@@ -29,8 +29,13 @@ import {
 import { HttpUtil } from '@/utils';
 import CopyLink from './CopyLink';
 import { mixedLink, shareNode, type RelayNode } from './share';
+import IPTypeTag, { ipTypeNames } from './IPTypeTag';
+import type { IPChoice, IPType } from './parse';
 
 type Row = {
+  ip_type?: IPType;
+  ip_type_override?: IPChoice;
+  ip_type_detected?: IPType;
   sni?: string;
   royal_session?: string;
   node_id: string;
@@ -496,7 +501,7 @@ export default function RelayManager({
         <Input
           prefix={<SearchOutlined aria-hidden />}
           aria-label="搜索节点"
-          placeholder="搜索节点、国家、端口或协议"
+          placeholder="搜索节点、国家、IP 类型、端口或协议"
           allowClear
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -541,6 +546,7 @@ export default function RelayManager({
                 r.port,
                 r.inbound,
                 names[r.protocol],
+                r.ip_type && ipTypeNames[r.ip_type],
               ]
                 .join(' ')
                 .toLowerCase()
@@ -592,9 +598,12 @@ export default function RelayManager({
             title: '出站协议',
             width: 110,
             render: (_, r) => (
-              <Tag color={r.protocol === 'direct' ? 'gold' : r.protocol ? 'cyan' : 'red'}>
-                {names[r.protocol] || '检查路由'}
-              </Tag>
+              <div className="rl-outbound">
+                <Tag color={r.protocol === 'direct' ? 'gold' : r.protocol ? 'cyan' : 'red'}>
+                  {names[r.protocol] || '检查路由'}
+                </Tag>
+                <IPTypeTag type={r.ip_type} />
+              </div>
             ),
           },
           {
@@ -786,6 +795,8 @@ export default function RelayManager({
                       sni: r.sni,
                       name: r.label,
                       country: r.country || '',
+                      ip_type_detected: r.ip_type_detected ?? r.ip_type,
+                      ip_type_override: r.ip_type_override,
                       enabled: r.enabled,
                       type: r.protocol === 'direct' ? 'server_direct' : 'residential',
                     })

@@ -64,9 +64,15 @@ func TestRelaySNIChange(t *testing.T) {
 	if json.Unmarshal([]byte(in.StreamSettings), &stream) != nil || stream.RealitySettings.Target != a.Next+":443" || stream.RealitySettings.Settings.ServerName != a.Next {
 		t.Fatal("inconsistent SNI")
 	}
-	cred, e := studioCredentials(in)
 	c.SNI = a.Next
-	if e != nil || cred != *c {
+	// The admin response includes the outbound IP type. The inbound alone
+	// contains only the connection credentials and cannot supply that type.
+	if detail, err := ReadRelays(1, row.ID); err != nil || c.IPType != "dynamic" || detail != *c {
+		t.Fatal("unexpected relay detail after SNI change")
+	}
+	expected := *c
+	expected.IPType = ""
+	if cred, err := studioCredentials(in); err != nil || cred != expected {
 		t.Fatal("credentials changed")
 	}
 }

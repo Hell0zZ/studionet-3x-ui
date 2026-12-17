@@ -40,6 +40,7 @@ type Observation struct {
 }
 type StudioLine struct {
 	RelayProvider  string `json:",omitempty"`
+	IPTypeOverride string `json:",omitempty"`
 	ID, Country    string
 	PausedAt       string
 	LastExit       string
@@ -90,6 +91,7 @@ type profile struct {
 }
 type StudioRequest struct {
 	Action, ID, Name, Scope, Filter, Entry, Country, Provider string
+	IPType                                                    string
 	Strict, ClearOverride, DisableFirst                       bool
 }
 type studioRow struct {
@@ -370,12 +372,16 @@ func (p profile) studioItems(db *gorm.DB, rows []model.Inbound, running bool) ([
 		// A successful IPRoyal lookup is independent of the full DNS check.
 		// Never reuse an address from a different upstream/session.
 		validBinding := routes.validBinding(b)
-		if req := routes.relayRequest(target); validBinding && b.OutboundHash != "" && req.providerSession(l) != "" {
-			n.royalHash = b.OutboundHash
-			n.RoyalSession = req.RoyalSession()
-			n.RoyalMinutes = req.royalMinutes()
-			if l.LastExitHash == n.royalHash && net.ParseIP(l.LastExit) != nil {
+		if validBinding && b.OutboundHash != "" {
+			// A manual type change does not change the observed exit.
+			if l.LastExitHash == b.OutboundHash && net.ParseIP(l.LastExit) != nil {
 				n.IP = l.LastExit
+			}
+			req := routes.relayRequest(target)
+			if session := req.providerSession(l); session != "" {
+				n.royalHash = b.OutboundHash
+				n.RoyalSession = session
+				n.RoyalMinutes = req.royalMinutes()
 			}
 		}
 		// Preserve checks from before generation tracking until a relevant setting changes.
@@ -597,6 +603,21 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 					delete(p.Lines, n.key)
 				}
 				if r.Action == "line" {
+					if r.IPType != "" {
+						override, ok := relayIPTypeOverride(r.IPType)
+						if !ok || n.Kind != "residential" {
+							return errStudio
+						}
+						if override == "static" && l.IPTypeOverride != override {
+							// Discard the old report and any pending quality lookup,
+							// without invalidating the independent DNS observation.
+							l.Quality = nil
+							if n.RoyalSession != "" {
+								l.QualityProbeAt = max(l.QualityProbeAt, time.Now().UnixMilli())
+							}
+						}
+						l.IPTypeOverride = override
+					}
 					if r.Name != "" && r.Name != n.remark {
 						if !relayLabel.MatchString(r.Name) {
 							return errStudio

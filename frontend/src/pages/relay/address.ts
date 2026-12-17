@@ -1,3 +1,8 @@
+export function isIPv4(value: string) {
+  const parts = value.split('.');
+  return parts.length === 4 && parts.every((p) => /^(0|[1-9]\d{0,2})$/.test(p) && Number(p) <= 255);
+}
+
 // The panel's status endpoint reports the server's address, not the browser's.
 export function publicEntry(ip?: string): string {
   if (!ip) return '';
@@ -10,10 +15,8 @@ export function publicEntry(ip?: string): string {
       return '';
     }
   }
-  const parts = value.split('.');
-  if (parts.length !== 4 || parts.some((p) => !/^(0|[1-9]\d{0,2})$/.test(p) || Number(p) > 255))
-    return '';
-  const [a, b, c] = parts.map(Number);
+  if (!isIPv4(value)) return '';
+  const [a, b, c] = value.split('.').map(Number);
   if (
     !a ||
     a === 10 ||

@@ -1,6 +1,8 @@
 import { countries } from './countries';
 import type { IPQuality } from './RoyalQuality';
 import CountrySelect from './CountrySelect';
+import { IPTypeSelect } from './IPTypeTag';
+import type { IPChoice, IPType } from './parse';
 import { publicEntry, subscriptionURL, validEntry } from './address';
 import {
   useEffect,
@@ -67,6 +69,8 @@ export const health: Record<string, string> = {
 type EditableNode = Pick<NodeInfo, 'name' | 'type' | 'country' | 'node_id' | 'enabled'> & {
   inbound: string;
   sni?: string;
+  ip_type_detected?: IPType;
+  ip_type_override?: IPChoice;
 };
 export type NodeEditor = { edit: (n: EditableNode) => void };
 export type SubscriptionDraft = { entry?: string };
@@ -95,6 +99,7 @@ export default function StudioNet({
     return () => window.clearTimeout(timer);
   }, [grantFeedback]);
   const [sni, setSNI] = useState('');
+  const [manualType, setManualType] = useState<IPChoice>();
   const [line, setLine] = useState<EditableNode>(),
     [country, setCountry] = useState(''),
     [label, setLabel] = useState('');
@@ -169,11 +174,14 @@ export default function StudioNet({
     setError('');
     setLine(n);
     setSNI(n.sni ?? '');
+    setManualType(n.ip_type_override);
     setLabel(n.name);
     setCountry(n.type === 'server_direct' ? '' : n.country);
   }
   const changingSNI = !!line?.sni && line.sni !== sni;
-  const metadataChanged = !!line && (label.trim() !== line.name || country !== line.country);
+  const typeChanged = !!line && manualType !== line.ip_type_override;
+  const metadataChanged =
+    !!line && (label.trim() !== line.name || country !== line.country || typeChanged);
   async function saveSNI() {
     if (!line || busy || metadataChanged) return;
     setBusy(true);
@@ -357,6 +365,7 @@ export default function StudioNet({
                 ID: line?.node_id,
                 Name: label.trim(),
                 Country: country,
+                ...(typeChanged && { IPType: manualType ?? 'auto' }),
               })
         }
       >
@@ -386,6 +395,23 @@ export default function StudioNet({
               />
             </label>
           )}
+          {line?.type === 'residential' && (
+            <div style={{ display: 'grid', gap: 6 }}>
+              <label htmlFor="sn-ip-type">出口 IP 类型</label>
+              <IPTypeSelect
+                id="sn-ip-type"
+                detected={line.ip_type_detected}
+                manual={manualType}
+                onChange={setManualType}
+                disabled={changingSNI || busy}
+              />
+              {typeChanged && (
+                <Typography.Text type="secondary">
+                  只调整面板功能，不会更换实际出口。选择静态 IP 会关闭会话工具并清除旧质量报告。
+                </Typography.Text>
+              )}
+            </div>
+          )}
           {line?.sni && (
             <details key={line.node_id}>
               <summary style={{ cursor: 'pointer' }}>高级设置 · REALITY 域名</summary>
@@ -412,9 +438,7 @@ export default function StudioNet({
                   }))}
                 />
                 {metadataChanged && (
-                  <Typography.Text type="secondary">
-                    请先保存名称或国家，再修改域名。
-                  </Typography.Text>
+                  <Typography.Text type="secondary">请先保存节点信息，再修改域名。</Typography.Text>
                 )}
               </div>
             </details>
@@ -430,7 +454,7 @@ export default function StudioNet({
             <Typography.Text type="secondary">
               {line?.inbound === 'shadowsocks'
                 ? '「StudioNet 手机管理」v1.0.9 及以上版本将在下次同步时更新 SS 节点。'
-                : '修改将在软路由下次同步时生效。'}
+                : '名称和国家将在软路由下次同步时更新。'}
               端口和连接凭据保持不变。
             </Typography.Text>
           )}

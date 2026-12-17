@@ -1,3 +1,40 @@
+import { isIPv4 } from './address';
+
+export type IPChoice = 'static' | 'dynamic';
+export type IPType = IPChoice | 'unknown';
+
+export function royalGateway(host?: string, port?: number) {
+  return host?.toLowerCase() === 'geo.iproyal.com' && port === 12321;
+}
+
+export function royalSession(password: string) {
+  if (password.split('_session-').length !== 2) return;
+  return /_session-([A-Za-z0-9]{8})(?=_|$)/.exec(password)?.[1];
+}
+
+// Local suggestion only. The server applies the same rules to saved outbounds.
+export function proxyIPType({
+  host,
+  port,
+  username,
+  password,
+}: {
+  host?: string;
+  port?: number;
+  username?: string;
+  password?: string;
+}): IPChoice | undefined {
+  if (!host || !port || !username || !password) return;
+  if (royalGateway(host, port)) return 'dynamic';
+  if (host.toLowerCase() === 'static.quanticdata.io') return 'static';
+  // A literal gateway or an account ending in a fixed IP is only a hint.
+  // Valid host names cannot contain colons, but IPv6 addresses do.
+  if (isIPv4(host) || host.includes(':')) return 'static';
+  const separator = username.lastIndexOf('-');
+  if (isIPv4(username.slice(separator + 1))) return 'static';
+  return 'dynamic';
+}
+
 // Read a single proxy from copied curl text. Never evaluate shell expressions or use the target URL.
 function curlProxy(command: string) {
   const token = /\s+(?:(--proxy(?:-user)?)=)?(?:'([^']*)'|"([^"]*)"|([^\s'"]+))(?=\s|$)/y;

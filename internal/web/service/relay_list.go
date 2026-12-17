@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 
 	"github.com/google/uuid"
@@ -16,19 +17,57 @@ import (
 )
 
 type RelaySummary struct {
-	SNI      string         `json:"sni,omitempty"`
-	Session  string         `json:"royal_session,omitempty"`
-	NodeID   string         `json:"node_id"`
-	Country  string         `json:"country"`
-	ID       int            `json:"id"`
-	Label    string         `json:"label"`
-	Port     int            `json:"port"`
-	Inbound  model.Protocol `json:"inbound"`
-	Protocol string         `json:"protocol"`
-	Enabled  bool           `json:"enabled"`
+	SNI            string         `json:"sni,omitempty"`
+	Session        string         `json:"royal_session,omitempty"`
+	IPType         string         `json:"ip_type,omitempty"`
+	IPTypeOverride string         `json:"ip_type_override,omitempty"`
+	IPTypeDetected string         `json:"ip_type_detected,omitempty"`
+	NodeID         string         `json:"node_id"`
+	Country        string         `json:"country"`
+	ID             int            `json:"id"`
+	Label          string         `json:"label"`
+	Port           int            `json:"port"`
+	Inbound        model.Protocol `json:"inbound"`
+	Protocol       string         `json:"protocol"`
+	Enabled        bool           `json:"enabled"`
 }
 
 var errRelayRead = errors.New("无法读取中转节点，请检查入站与路由配置")
+
+func relayIPTypeOverride(choice string) (string, bool) {
+	switch choice {
+	case "", "auto":
+		return "", true
+	case "static", "dynamic":
+		return choice, true
+	default:
+		return "", false
+	}
+}
+
+// Recommend a type from the saved gateway and username. A measured exit
+// cannot establish whether the provider will rotate it in the future.
+func (r RelayRequest) ipTypes() (effective, override, detected string) {
+	if r.Protocol == "direct" {
+		return "", "", ""
+	}
+	if !r.validEndpoint() {
+		return "unknown", "", ""
+	}
+	detected = "dynamic"
+	if !r.royalGateway() {
+		suffix := r.Username[strings.LastIndexByte(r.Username, '-')+1:]
+		ip, _ := netip.ParseAddr(suffix)
+		if strings.EqualFold(r.Host, "static.quanticdata.io") || net.ParseIP(r.Host) != nil || ip.Is4() {
+			detected = "static"
+		}
+	}
+	override, _ = relayIPTypeOverride(r.IPType)
+	if override != "" {
+		return override, override, detected
+	}
+	return detected, "", detected
+}
 
 // Only fetch credentials for a single requested inbound owned by this user.
 func ReadRelays(userID, id int) (any, error) {
@@ -70,11 +109,9 @@ func ReadRelays(userID, id int) (any, error) {
 	bindings := map[int]model.StudioBinding{}
 	var profileData profile
 	if len(rows) > 0 {
-		if id == 0 {
-			profileData, err = getProfile(db, userID)
-			if err != nil {
-				return nil, errRelayRead
-			}
+		profileData, err = getProfile(db, userID)
+		if err != nil {
+			return nil, errRelayRead
 		}
 		ids := make([]int, 0, len(rows))
 		for _, in := range rows {
@@ -104,8 +141,17 @@ func ReadRelays(userID, id int) (any, error) {
 		if managed && (b.Tag != in.Tag || !routes.validBinding(b)) {
 			protocol = ""
 		}
+		outbound := RelayRequest{Protocol: protocol}
+		if protocol == "http" || protocol == "socks" {
+			outbound = routes.relayRequest(target)
+		}
+		line := profileData.Lines[b.Node]
+		if managed && line != nil {
+			outbound.IPType = line.IPTypeOverride
+		}
 		if id == 0 {
 			row := RelaySummary{ID: in.Id, Label: studioLabel(in), Port: in.Port, Inbound: in.Protocol, Protocol: protocol, Enabled: in.Enable}
+			row.IPType, row.IPTypeOverride, row.IPTypeDetected = outbound.ipTypes()
 			if managed {
 				row.NodeID = b.Node
 				if in.Protocol == model.VLESS && protocol != "" {
@@ -116,11 +162,9 @@ func ReadRelays(userID, id int) (any, error) {
 						row.SNI = stream.RealitySettings.ServerNames[0]
 					}
 				}
-				if l := profileData.Lines[b.Node]; l != nil {
-					row.Country = l.Country
-					if protocol == "http" || protocol == "socks" {
-						row.Session = routes.relayRequest(target).providerSession(l)
-					}
+				if line != nil {
+					row.Country = line.Country
+					row.Session = outbound.providerSession(line)
 				}
 			}
 			list = append(list, row)
@@ -129,8 +173,11 @@ func ReadRelays(userID, id int) (any, error) {
 		if protocol == "" || relayApplying(in.Id) {
 			return nil, errRelayRead
 		}
-		return studioCredentials(in)
-
+		result, err := studioCredentials(in)
+		if err == nil {
+			result.IPType, _, _ = outbound.ipTypes()
+		}
+		return result, err
 	}
 	if id > 0 {
 		return nil, errRelayRead

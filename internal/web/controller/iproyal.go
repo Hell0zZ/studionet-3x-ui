@@ -17,6 +17,9 @@ import (
 )
 
 func royalProxy(r service.RelayRequest) *url.URL {
+	if r.IPType == "static" {
+		return nil
+	}
 	if r.RoyalSession() == "" || len(r.Username) == 0 || len(r.Username) > 255 || len(r.Password) > 255 || strings.ContainsAny(r.Username, ":\r\n") || strings.ContainsAny(r.Password, "\r\n") {
 		return nil
 	}

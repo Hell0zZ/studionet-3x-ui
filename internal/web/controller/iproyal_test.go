@@ -15,6 +15,7 @@ func TestRoyalProxy(t *testing.T) {
 		t.Fatal("invalid HTTP mapping")
 	}
 	for _, bad := range []func(*service.RelayRequest){
+		func(r *service.RelayRequest) { r.IPType = "static" },
 		func(r *service.RelayRequest) { r.Host = "localhost" },
 		func(r *service.RelayRequest) { r.Protocol = "direct" },
 		func(r *service.RelayRequest) { r.Port = 443 },

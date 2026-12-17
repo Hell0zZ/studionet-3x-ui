@@ -81,12 +81,57 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  justify-content: space-between;
   align-items: center;
   margin-bottom: 8px;
 }
+.rl-import .rl-provider {
+  width: 190px;
+}
+.rl-import .rl-ip-type {
+  width: 164px;
+}
 .rl-import .ant-btn {
+  margin-inline-start: auto;
   padding-inline: 0;
+}
+.rl-type-preview {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+@container (max-width: 600px) {
+  .rl-import {
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  }
+  .rl-import .ant-btn {
+    grid-area: 1 / 2;
+  }
+  .rl-import .ant-select {
+    width: 100%;
+    min-width: 0;
+  }
+}
+@container (max-width: 360px) {
+  .rl-import .rl-type-preview .anticon {
+    display: none;
+  }
+}
+.rl-outbound {
+  display: flex;
+  gap: 4px 8px;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.rl-outbound .ant-tag {
+  margin-inline-end: 0;
+}
+@container (max-width: 760px) {
+  .rl-outbound {
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
 }
 .rl-source .ant-input-affix-wrapper {
   min-height: 44px;

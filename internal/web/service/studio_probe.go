@@ -361,7 +361,7 @@ func storeObservation(owner int, n studioItem, o Observation) error {
 			return errStudio
 		}
 		if o.exitOnly {
-			if n.royalHash == "" || current[0].IP != n.IP || o.exitStartedAt < l.QualityProbeAt || net.ParseIP(o.IP) == nil {
+			if n.royalHash == "" || current[0].royalHash != n.royalHash || current[0].IP != n.IP || o.exitStartedAt < l.QualityProbeAt || net.ParseIP(o.IP) == nil {
 				return errStudio
 			}
 			l.recordExit(o.IP, n.royalHash, o.exitStartedAt)
@@ -377,7 +377,13 @@ func storeObservation(owner int, n studioItem, o Observation) error {
 			if start == 0 {
 				start = time.Now().UnixMilli() - int64(o.Millis)
 			}
-			l.recordExit(o.IP, n.royalHash, start)
+			hash := current[0].royalHash
+			// A DNS check while session controls are hidden must not renew
+			// the original lease if the same outbound still has the same IP.
+			if l.IPTypeOverride == "static" && current[0].IP == o.IP && l.LastExit == o.IP {
+				hash = l.LastExitHash
+			}
+			l.recordExit(o.IP, hash, start)
 		}
 		if net.ParseIP(o.Resolver) != nil {
 			if o.ResolverCountry == "CN" {

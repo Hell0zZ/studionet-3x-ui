@@ -5,6 +5,7 @@ import { HttpUtil } from '@/utils';
 import { RoyalQuality, lookupURL, type RoyalInfo } from './RoyalQuality';
 import { useRoyalClock, clockOffset } from './useRoyalClock';
 import QualitySwitch, { type QualitySetting } from './QualitySwitch';
+import { royalGateway, royalSession } from './parse';
 
 type Info = RoyalInfo & Record<string, unknown>;
 const fields: Record<string, string> = {
@@ -105,7 +106,7 @@ export default function Royal({
   const username = Form.useWatch('username', form);
   const protocol = Form.useWatch('protocol', form);
   const country = Form.useWatch('country', form);
-  const session = /_session-([A-Za-z0-9]{8})(?=_|$)/.exec(password)?.[1];
+  const session = royalSession(password);
   const input = { host, port, protocol, username, password, country };
   const [result, setResult] = useState<{
     input: typeof input;
@@ -139,13 +140,7 @@ export default function Royal({
     result.info.quality_enabled !== false
   )
     setResult({ input, info: { ip: result.info.ip, quality_enabled: false } });
-  if (
-    host?.toLowerCase() !== 'geo.iproyal.com' ||
-    Number(port) !== 12321 ||
-    !session ||
-    password.split('_session-').length !== 2
-  )
-    return null;
+  if (!royalGateway(host, port) || !session) return null;
   const lifetime =
     password.split('_lifetime-').length === 2
       ? /_lifetime-([1-9]|[1-5][0-9])m(?=_|$)/.exec(password)?.[1]

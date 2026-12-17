@@ -274,6 +274,7 @@ func bindStudio(tx *gorm.DB, in model.Inbound, email, raw string, r RelayRequest
 		return err
 	}
 	line := &StudioLine{ID: b.Node, Country: r.Country, RelayProvider: r.Provider}
+	line.IPTypeOverride, _ = relayIPTypeOverride(r.IPType)
 	if r.providerSession(line) != "" {
 		if preview, ok := r.royalPreview(in.UserId); ok {
 			line.recordExit(preview.ip, b.OutboundHash, preview.start)
