@@ -125,7 +125,7 @@ func InitStudio(source string) error {
 			if err != nil {
 				return err
 			}
-			p.ServerName, p.Entry, p.LinkKey, p.Nonces = "", "", "", nil
+			p.Entry, p.LinkKey, p.Nonces = "", "", nil
 			for _, l := range p.Lines {
 				if l != nil {
 					l.invalidateProbe()

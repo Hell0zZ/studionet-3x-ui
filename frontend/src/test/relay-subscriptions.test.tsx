@@ -29,7 +29,6 @@ const b = {
 };
 const main = {
   Entry: 'edge.example.org',
-  ServerName: '香港',
   Server: 'main',
   Running: true,
   PreviewOrigin: 'https://panel.example.org',
@@ -57,7 +56,10 @@ it('creates overlapping subscriptions from a single list and preserves unsaved s
   expect(screen.queryByText(/管理员|个人订阅/)).toBeNull();
   expect(screen.getAllByRole('button', { name: '创建订阅' })).toHaveLength(1);
   expect(screen.queryByLabelText('订阅链接')).toBeNull();
-  fireEvent.change(screen.getByLabelText('本服务器名称'), { target: { value: '未保存的名称' } });
+  click(screen.getByRole('button', { name: '修改公网地址' }));
+  fireEvent.change(screen.getByLabelText('服务器公网地址'), {
+    target: { value: 'draft.example.org' },
+  });
   click(screen.getByText('创建订阅'));
   const editor = within(await screen.findByRole('dialog'));
   click(editor.getByRole('radio', { name: '指定节点' }));
@@ -91,7 +93,7 @@ it('creates overlapping subscriptions from a single list and preserves unsaved s
   expect(row('李明').getByText(/线路3 .*TCP 32103/)).toBeTruthy();
   expect(row('张三').getByText(/线路3 .*TCP 32203/)).toBeTruthy();
   expect(row('李明').getByText(/中国大陆 DNS/)).toBeTruthy();
-  expect(screen.getByDisplayValue('未保存的名称')).toBeTruthy();
+  expect(screen.getByDisplayValue('draft.example.org')).toBeTruthy();
   expect(post).toHaveBeenCalledTimes(2);
 });
 
@@ -250,11 +252,14 @@ it('lists the existing full feed alongside other subscriptions, and only migrate
   expect(copy).toHaveBeenCalledWith(expect.stringMatching(/#token=previous-link$/));
   click(row('香港').getByRole('button', { name: /编\s*辑/ }));
   const editor = within(await screen.findByRole('dialog'));
+  expect(editor.getByText(/只修改名称会保留原有端口和凭据/)).toBeTruthy();
+  expect(editor.queryByText(/取消分配/)).toBeNull();
+  click(editor.getByRole('checkbox', { name: '改用独立端口和凭据' }));
   expect(editor.getByText(/原订阅链接不变/)).toBeTruthy();
   expect(editor.getByText(/1 个节点属于其他账号/)).toBeTruthy();
   expect(editor.getByText(/原节点凭据仍可能有效/)).toBeTruthy();
   expect(editor.getByRole('radio', { name: '全部节点', checked: true })).toBeTruthy();
-  expect(editor.queryByRole('checkbox')).toBeNull();
+  expect(editor.queryByRole('group', { name: '分配节点' })).toBeNull();
   expect(editor.queryByText(/仅管理员/)).toBeNull();
   fireEvent.change(editor.getByLabelText('订阅名称'), { target: { value: '自用' } });
   expect(post).toHaveBeenCalledTimes(2);
@@ -283,6 +288,146 @@ it.each([/停\s*用/, /删\s*除/, /重置链接/])(
     expect(post).toHaveBeenCalledTimes(1);
   },
 );
+
+it.each([a, full, main.Grants[2]])(
+  'renames $Scope in place without changing scope, credentials or ports',
+  async (grant) => {
+    const renamed = { ...grant, Name: '香港中转01-李明' };
+    const post = vi
+      .spyOn(HttpUtil, 'post')
+      .mockResolvedValueOnce(new Msg(true, '', { ...main, Grants: [grant] }))
+      .mockResolvedValueOnce(new Msg(true, '', { Nodes: nodes, Grants: [renamed] }));
+    subscriptions();
+    await screen.findByText(grant.Name);
+    click(row(grant.Name).getByRole('button', { name: /编\s*辑/ }));
+    const editor = within(await screen.findByRole('dialog'));
+    expect(editor.getByText('保存修改').closest('button')?.disabled).toBe(true);
+    fireEvent.change(editor.getByLabelText('订阅名称'), { target: { value: renamed.Name } });
+    expect(editor.queryByText(/取消分配/)).toBeNull();
+    click(editor.getByText('保存修改'));
+    await screen.findByText(renamed.Name);
+    expect(post).toHaveBeenLastCalledWith(
+      path,
+      { Action: 'rename', ID: grant.ID, Name: renamed.Name },
+      { silent: true },
+    );
+    if (grant.Scope === 'server') {
+      expect(row(renamed.Name).getByText('6 个节点')).toBeTruthy();
+      expect(row(renamed.Name).getByText(/仅管理员/)).toBeTruthy();
+    } else {
+      expect(row(renamed.Name).getByText(/TCP 32101/)).toBeTruthy();
+    }
+  },
+);
+
+it('preserves the legacy preview after saving the public address and dismisses the success notice', async () => {
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(new Msg(true, '', main))
+    .mockResolvedValueOnce(
+      new Msg(true, '', { ...main, Entry: 'new.example.org', PreviewNodes: undefined }),
+    );
+  subscriptions();
+  click(await screen.findByRole('button', { name: '修改公网地址' }));
+  fireEvent.change(screen.getByLabelText('服务器公网地址'), {
+    target: { value: 'new.example.org' },
+  });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await act(async () => {
+      click(screen.getByText('保存地址'));
+    });
+    expect(screen.getByText(/公网地址已保存/)).toBeTruthy();
+    expect(row('香港').getByText(/仅管理员/)).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(screen.queryByText(/公网地址已保存/)).toBeNull();
+    expect(screen.getByText('new.example.org')).toBeTruthy();
+    expect(post).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('removes a disable notice after three seconds but keeps the disabled status', async () => {
+  vi.spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(new Msg(true, '', main))
+    .mockResolvedValueOnce(
+      new Msg(true, '', { Nodes: nodes, Grants: [{ ...a, Enabled: false }, b] }),
+    );
+  subscriptions();
+  await screen.findByText('李明');
+  click(row('李明').getByRole('button', { name: /停\s*用/ }));
+  const confirm = await screen.findByText('确认停用');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await act(async () => {
+      click(confirm);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2999);
+    });
+    expect(screen.getByText(/已停用「李明」/)).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(screen.queryByText(/已停用「李明」/)).toBeNull();
+    expect(row('李明').getByText('已停用')).toBeTruthy();
+    expect(row('张三').getByText('已启用')).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('restarts the notice timer for repeated copies and never clears a later error', async () => {
+  const link = new Msg(true, '', { Token: 'mock-link' });
+  vi.spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(new Msg(true, '', main))
+    .mockResolvedValueOnce(link)
+    .mockResolvedValueOnce(link)
+    .mockResolvedValueOnce(link)
+    .mockResolvedValueOnce(new Msg(false, '无法读取这个订阅'));
+  vi.spyOn(ClipboardManager, 'copyText').mockResolvedValue(true);
+  subscriptions();
+  await screen.findByText('李明');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const copy = () => click(row('李明').getByText('复制链接'));
+    await act(async () => {
+      copy();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    await act(async () => {
+      copy();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2999);
+    });
+    expect(screen.getByText(/已复制「李明」/)).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(screen.queryByText(/已复制「李明」/)).toBeNull();
+    await act(async () => {
+      copy();
+    });
+    click(row('张三').getByRole('button', { name: /编\s*辑/ }));
+    expect(screen.queryByText(/已复制「李明」/)).toBeNull();
+    fireEvent.change(screen.getByLabelText('订阅名称'), { target: { value: '香港中转01-张三' } });
+    await act(async () => {
+      click(screen.getByText('保存修改'));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(screen.getByText('无法读取这个订阅')).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it('submits rename and node changes together, warns about disconnects and keeps edits on failure', async () => {
   const edited = { ...a, Name: '李明 01', Filter: 'node-1,node-2' };

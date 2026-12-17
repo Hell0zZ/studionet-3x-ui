@@ -39,25 +39,49 @@ exec ./x-ui'''
         post('login',username='demo',password=password)
         def admin(action='',**fields):
             return post('panel/api/xray/studio',Action=action,**fields)
-        server=admin('entry',Entry='edge.example.org')['Server']
+        initial=admin('server')
+        assert not initial.get('Token') and not initial['Grants']
+        originals={}
         for i,proto in enumerate(('http','socks')):
-            post('panel/api/xray/relay',protocol=proto,country=('MY','TH')[i],label='test-'+str(i),host='127.0.0.1',port=1,username='demo',password='fake-only')
-        grant=admin('saveServer',Name='香港服务器01',Entry='edge.example.org')
+            label='test-'+str(i)
+            originals[label]=post('panel/api/xray/relay',protocol=proto,country=('MY','TH')[i],label=label,host='127.0.0.1',port=1,username='demo',password='fake-only')
+        name='香港中转01-李明'
+        grant=admin('create',Name=name,Entry='edge.example.org',Scope='all_nodes')
         token=grant['Token']
+        assert token and len(grant['Grants'])==1
+        sub=grant['Grants'][0]
+        assert sub['Scope']=='all_nodes' and sub['Enabled'] and sub['Name']==name
+        server=sub['ID']
         def feed(key):
             return get('studionet/v1/nodes',{'Authorization':'Bearer '+key})
         snap=feed(token)
         assert {n['name']:n['country'] for n in snap['nodes']}=={'test-0':'MY','test-1':'TH'}
-        assert snap['server_name']=='香港服务器01' and {n['name'] for n in snap['nodes']}=={'test-0','test-1'}
-        assert admin('server')['Token']==token
-        assert admin('saveServer',Name='香港服务器02',Entry='edge.example.org')['Token']==token
-        assert feed(token)['server_name']=='香港服务器02'
-        assert snap['server_id']==server and snap['complete'] and len(snap['nodes'])==2
-        assert all('connection' in n for n in snap['nodes'])
+        assert snap['server_name']==snap['subscription_name']==name
+        assert server and snap['server_id']==server and snap['complete'] and len(snap['nodes'])==2
+        def connections(snapshot):
+            return {n['node_id']:n['connection'] for n in snapshot['nodes']}
+        before=connections(snap)
+        assert len(before)==2
+        for n in snap['nodes']:
+            conn=n['connection']
+            origin=originals[n['name']]
+            assert conn['server']=='edge.example.org' and conn['protocol']=='vless'
+            assert conn['port']==sub['Ports'][n['node_id']] and conn['port']!=origin['port']
+            assert conn['uuid'] and conn['uuid']!=origin['uuid']
+            assert conn['short_id'] and conn['short_id']!=origin['shortId']
         assert 'fake-only' not in json.dumps(snap)
         assert 'studionet-deny' in docker('exec',cid,'sh','-c','grep -o studionet-deny /app/bin/config.json | head -1')
-        preview=admin('server')['PreviewNodes']
-        assert len(preview)==2 and all('connection' not in n for n in preview)
+        info=admin('server')
+        assert not info.get('Token') and token not in json.dumps(info)
+        preview=info['Nodes']
+        assert {n['node_id'] for n in preview}==set(before) and all('connection' not in n for n in preview)
+        assert admin('link',ID=server)['Token']==token
+        renamed='香港中转01-张三'
+        admin('rename',ID=server,Name=renamed)
+        assert admin('link',ID=server)['Token']==token
+        updated=feed(token)
+        assert updated['server_id']==server and updated['server_name']==updated['subscription_name']==renamed
+        assert connections(updated)==before and updated['revision']!=snap['revision']
         n=admin()['Nodes'][0]
         port=next(i['connection']['port'] for i in snap['nodes'] if i['node_id']==n['node_id'])
         for enable in (False,True):
@@ -70,12 +94,17 @@ exec ./x-ui'''
             assert after['enabled']==enable and ('connection' in after)==enable
             assert after['health']==('ready' if enable else 'disabled')
         print('PASS socket and subscription after stop/start',flush=True)
-        g=admin('rotate',ID=grant['Grants'][0]['ID'])
+        g=admin('rotate',ID=server)
         for key in ('invalid',token):
             try: feed(key)
             except urllib.error.HTTPError as e: assert e.code==401
             else: raise AssertionError('unauthorized')
-        assert feed(g['Token'])['server_id']==server
+        rotated=feed(g['Token'])
+        assert rotated['server_id']==server and rotated['server_name']==rotated['subscription_name']==renamed
+        after_rotation=connections(rotated)
+        assert set(after_rotation)==set(before)
+        assert all(c['uuid']!=before[k]['uuid'] and c['short_id']!=before[k]['short_id']
+                   for k,c in after_rotation.items())
         if not hasattr(check,'checked'):
             # Existing scheduler processes each new identity once, including failed checks.
             for _ in range(120):
@@ -105,4 +134,4 @@ exec ./x-ui'''
 if __name__=='__main__':
     image=sys.argv[1]
     assert check(image,False)!=check(image)
-    print('PASS independent server identities')
+    print('PASS independent subscription identities')

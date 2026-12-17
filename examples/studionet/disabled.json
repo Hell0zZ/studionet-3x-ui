@@ -2,7 +2,7 @@
   "schema_version": 1,
   "complete": true,
   "server_id": "a8a00568-cb8c-4fee-9461-00c6e8628e93",
-  "revision": "494917186df78ea947c3722903cd861ecbfa10d75e2f9de37c1ea61a11b7bdbf",
+  "revision": "44aad0f99b5e5fecd9ad55583e5daddd46c61cf9809b128d0087a78a12502366",
   "generated_at": "2026-12-09T13:00:00Z",
   "expires_at": "2026-12-09T13:30:00Z",
   "nodes": [
@@ -21,5 +21,6 @@
       }
     }
   ],
-  "server_name": "香港服务器01"
+  "subscription_name": "香港中转01-李明",
+  "server_name": "香港中转01-李明"
 }

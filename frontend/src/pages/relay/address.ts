@@ -30,6 +30,20 @@ export function publicEntry(ip?: string): string {
   return value;
 }
 
+// A manual entry is a host, not a panel URL or a host:port pair.
+export function validEntry(host: string) {
+  if (publicEntry(host)) return true;
+  const parts = host.split('.');
+  const tld = parts.at(-1) ?? '';
+  return (
+    host.length <= 253 &&
+    parts.length > 1 &&
+    /[a-z]/i.test(tld) &&
+    tld.toLowerCase() !== 'localhost' &&
+    parts.every((part) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(part))
+  );
+}
+
 export function subscriptionURL(origin: string, base: string) {
   const url = new URL(origin);
   const host = url.hostname.toLowerCase().replace(/\.$/, '');

@@ -222,19 +222,27 @@ it('opens the subscription page directly and keeps both drafts during section ch
     }),
   );
   renderWithProviders(<RelayPage path="/relay#subscription" />);
-  const name = await screen.findByLabelText('本服务器名称');
+  fireEvent.click(await screen.findByRole('button', { name: '修改公网地址' }));
   expect(screen.queryByRole('dialog')).toBeNull();
-  fireEvent.change(name, { target: { value: 'unsaved-name' } });
+  fireEvent.change(screen.getByLabelText('服务器公网地址'), {
+    target: { value: 'unsaved.example.org' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: /刷\s*新/ }));
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
   fireEvent.click(screen.getByText('新建中转'));
   expect(screen.queryByDisplayValue(/#token=mock-link/)).toBeNull();
   fireEvent.change(screen.getByPlaceholderText('例如 东京-01'), { target: { value: 'draft-01' } });
   fireEvent.change(screen.getByPlaceholderText('代理密码'), { target: { value: 'fake-input' } });
   fireEvent.click(screen.getByText('订阅管理'));
-  await screen.findByDisplayValue('unsaved-name');
+  await screen.findByDisplayValue('unsaved.example.org');
   fireEvent.click(screen.getByText('新建中转'));
   expect(screen.getByDisplayValue('draft-01')).toBeTruthy();
   expect(screen.getByDisplayValue('fake-input').getAttribute('type')).toBe('password');
-  expect(post.mock.calls.map((c) => c[1])).toEqual([{ Action: 'server' }, { Action: 'server' }]);
+  expect(post.mock.calls.map((c) => c[1])).toEqual([
+    { Action: 'server' },
+    { Action: 'server' },
+    { Action: 'server' },
+  ]);
   post.mockRestore();
 });
 
@@ -249,7 +257,7 @@ it('opens the nodes deep link without fetching the subscription token', async ()
   post.mockRestore();
 });
 
-it('saves server details separately from creating a subscription', async () => {
+it('allows creating a subscription without any separate server name', async () => {
   const view = {
     Server: 'instance-demo',
     PreviewOrigin: 'https://panel.example.org',
@@ -258,33 +266,90 @@ it('saves server details separately from creating a subscription', async () => {
     Grants: [],
     Running: true,
   };
-  const post = vi
-    .spyOn(HttpUtil, 'post')
-    .mockResolvedValueOnce(new Msg(true, '', view))
-    .mockResolvedValueOnce(new Msg(true, '', { ...view, ServerName: '香港服务器01' }));
+  const post = vi.spyOn(HttpUtil, 'post').mockResolvedValueOnce(new Msg(true, '', view));
   renderWithProviders(<RelayPage />);
   fireEvent.click(screen.getByRole('button', { name: '订阅管理' }));
-  const name = await screen.findByLabelText('本服务器名称');
-  const create = screen.getByRole('button', { name: '创建订阅' }) as HTMLButtonElement;
-  expect(create.disabled).toBe(true);
-  fireEvent.change(name, { target: { value: '香港服务器01' } });
-  fireEvent.click(screen.getByText('保存名称'));
-  await screen.findByText('服务器设置已保存。');
-  expect(post).toHaveBeenCalledTimes(2);
-  expect(post).toHaveBeenLastCalledWith(
-    '/panel/api/xray/studio',
-    { Action: 'saveServer', Name: '香港服务器01', Entry: 'edge.example.org' },
-    { silent: true },
-  );
+  const create = (await screen.findByRole('button', { name: '创建订阅' })) as HTMLButtonElement;
   expect(create.disabled).toBe(false);
+  expect(screen.queryByText(/服务器名称|保存名称/)).toBeNull();
   expect(screen.queryByLabelText('订阅链接')).toBeNull();
   expect(screen.queryByText(/管理员|个人订阅|生成订阅链接/)).toBeNull();
   expect(screen.queryAllByRole('article')).toHaveLength(0);
-  fireEvent.click(screen.getByRole('button', { name: '修改公网地址' }));
-  expect(screen.getByDisplayValue('edge.example.org')).toBeTruthy();
-  expect(screen.queryByText('批量检测')).toBeNull();
-  expect(screen.queryByText('国家 DNS')).toBeNull();
+  fireEvent.click(create);
+  expect(screen.getByPlaceholderText('例如 香港中转01-李明')).toBeTruthy();
+  expect(post).toHaveBeenCalledTimes(1);
   post.mockRestore();
+});
+
+it('asks for a valid address when automatic detection fails', async () => {
+  const get = vi
+    .spyOn(HttpUtil, 'get')
+    .mockResolvedValue(new Msg(true, '', { publicIP: { ipv4: '127.0.0.1' } }));
+  const view = { Entry: '', Nodes: [], Grants: [] };
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(new Msg(true, '', view))
+    .mockResolvedValueOnce(new Msg(true, '', { ...view, Entry: 'edge.example.org' }));
+  renderWithProviders(<RelayPage path="/relay#subscription" />);
+  const host = await screen.findByLabelText('服务器公网地址');
+  const create = screen.getByRole('button', { name: '创建订阅' }) as HTMLButtonElement;
+  expect(create.disabled).toBe(true);
+  expect(screen.getByText(/未识别到公网 IP/)).toBeTruthy();
+  fireEvent.change(host, { target: { value: 'https://edge.example.org/' } });
+  expect(screen.getByText(/请输入有效的公网 IP/)).toBeTruthy();
+  const save = screen.getByRole('button', { name: '保存地址' }) as HTMLButtonElement;
+  expect(save.disabled).toBe(true);
+  fireEvent.change(host, { target: { value: 'edge.example.org' } });
+  expect(save.disabled).toBe(false);
+  expect(create.disabled).toBe(true);
+  fireEvent.click(save);
+  await screen.findByText(/公网地址已保存/);
+  expect(create.disabled).toBe(false);
+  expect(post).toHaveBeenLastCalledWith(
+    '/panel/api/xray/studio',
+    { Action: 'entry', Entry: 'edge.example.org' },
+    { silent: true },
+  );
+  post.mockRestore();
+  get.mockRestore();
+});
+
+it('sends a detected IP only for the initial creation and never sends the unsaved entry', async () => {
+  const get = vi
+    .spyOn(HttpUtil, 'get')
+    .mockResolvedValue(new Msg(true, '', { publicIP: { ipv4: '8.8.8.8' } }));
+  const view = { Entry: '', Nodes: [], Grants: [] };
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(new Msg(true, '', view))
+    .mockResolvedValue(new Msg(true, '', { ...view, Entry: '8.8.8.8', Token: 'test' }));
+  renderWithProviders(<RelayPage path="/relay#subscription" />);
+  fireEvent.click(await screen.findByRole('button', { name: '修改公网地址' }));
+  fireEvent.change(screen.getByLabelText('服务器公网地址'), {
+    target: { value: 'draft.example.org' },
+  });
+  expect(screen.getByText(/保存前，创建订阅仍使用 8\.8\.8\.8/)).toBeTruthy();
+  for (const [index, Name] of ['香港中转01-李明', '香港中转01-张三'].entries()) {
+    fireEvent.click(screen.getByRole('button', { name: '创建订阅' }));
+    fireEvent.change(screen.getByLabelText('订阅名称'), { target: { value: Name } });
+    fireEvent.click(screen.getByText('确认创建'));
+    await waitFor(() => expect(screen.queryByLabelText('订阅名称')).toBeNull());
+    expect(post).toHaveBeenLastCalledWith(
+      '/panel/api/xray/studio',
+      {
+        Action: 'create',
+        Name,
+        Scope: 'all_nodes',
+        Filter: '',
+        ...(index ? {} : { Entry: '8.8.8.8' }),
+      },
+      { silent: true },
+    );
+    expect(screen.getByDisplayValue('draft.example.org')).toBeTruthy();
+  }
+  expect(post).toHaveBeenCalledTimes(3);
+  post.mockRestore();
+  get.mockRestore();
 });
 
 it('prefills the server status IP and keeps an explicitly entered hostname', async () => {
@@ -293,7 +358,6 @@ it('prefills the server status IP and keeps an explicitly entered hostname', asy
     .mockResolvedValue(new Msg(true, '', { publicIP: { ipv4: '8.8.8.8' } }));
   const view = {
     Server: 'demo',
-    ServerName: '',
     Entry: '',
     Nodes: [],
     Grants: [],
@@ -303,22 +367,19 @@ it('prefills the server status IP and keeps an explicitly entered hostname', asy
   const post = vi
     .spyOn(HttpUtil, 'post')
     .mockResolvedValueOnce(new Msg(true, '', view))
-    .mockResolvedValueOnce(
-      new Msg(true, '', { ...view, Entry: 'edge.example.org', ServerName: 'k01' }),
-    );
+    .mockResolvedValueOnce(new Msg(true, '', { ...view, Entry: 'edge.example.org' }));
   renderWithProviders(<RelayPage />);
   fireEvent.click(screen.getByRole('button', { name: '订阅管理' }));
   await screen.findByText(/8\.8\.8\.8/);
-  fireEvent.change(screen.getByLabelText('本服务器名称'), { target: { value: 'k01' } });
   fireEvent.click(screen.getByText(/修\s*改$/));
   fireEvent.change(screen.getByLabelText('服务器公网地址'), {
     target: { value: 'edge.example.org' },
   });
-  fireEvent.click(screen.getByText('保存设置'));
+  fireEvent.click(screen.getByText('保存地址'));
   await waitFor(() =>
     expect(post).toHaveBeenLastCalledWith(
       '/panel/api/xray/studio',
-      { Action: 'saveServer', Entry: 'edge.example.org', Name: 'k01' },
+      { Action: 'entry', Entry: 'edge.example.org' },
       { silent: true },
     ),
   );

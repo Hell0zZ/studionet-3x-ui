@@ -13,7 +13,7 @@ import (
 
 func studioSelectAll(t *testing.T) studioView {
 	t.Helper()
-	v := studioRequest(t, StudioRequest{Action: "saveServer", Name: "test", Entry: "edge.example.org"})
+	v := studioRequest(t, StudioRequest{Action: "entry", Entry: "edge.example.org"})
 	var ids []string
 	for _, n := range v.Nodes {
 		ids = append(ids, n.ID)
@@ -44,12 +44,74 @@ func rejectGrantRequest(t *testing.T, owner int, r StudioRequest) {
 	}
 }
 
+func namedStudioFeed(t *testing.T, token, id, name string) ([]studioRow, string) {
+	t.Helper()
+	feed, err := StudioSnapshot(token, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := feed.(map[string]any)
+	rev, _ := data["revision"].(string)
+	if id == "" || name == "" || rev == "" || data["server_id"] != id ||
+		data["server_name"] != name || data["subscription_name"] != name {
+		t.Fatal("unexpected subscription ID, name or revision")
+	}
+	return data["nodes"].([]studioRow), rev
+}
+
+func TestStudioFirstGrantEntry(t *testing.T) {
+	setupBulkDB(t)
+	if _, err := sampleRelay(1).Create(1, nil); err != nil {
+		t.Fatal(err)
+	}
+	r := StudioRequest{Action: "create", Scope: "all_nodes", Name: "香港中转01-李明"}
+	rejectGrantRequest(t, 1, r)
+	r.Entry = "https://edge.example.org/path"
+	rejectGrantRequest(t, 1, r)
+	r.Entry = "edge.example.org"
+	invalid := r
+	invalid.Scope, invalid.Filter = "selected", "missing"
+	rejectGrantRequest(t, 1, invalid)
+
+	// Fail after creating the grant, when reserving the first node's port.
+	db := studioDB()
+	if err := db.Exec("CREATE TRIGGER fail_first_entry BEFORE INSERT ON studio_accesses BEGIN SELECT RAISE(FAIL,'fixture'); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	rejectGrantRequest(t, 1, r)
+	if err := db.Exec("DROP TRIGGER fail_first_entry").Error; err != nil {
+		t.Fatal(err)
+	}
+	if v := studioRequest(t, StudioRequest{}); v.Entry != "" || len(v.Grants) != 0 {
+		t.Fatal("failed initial creation persisted the entry or a subscription")
+	}
+	a := studioRequest(t, r)
+	if a.Entry != r.Entry || len(a.Grants) != 1 || len(a.Grants[0].Ports) != 1 {
+		t.Fatal("first creation did not save the address and assign credentials together")
+	}
+	b := studioRequest(t, StudioRequest{Action: "create", Name: "香港中转01-张三", Scope: "selected", Filter: a.Nodes[0].ID, Entry: "changed.example.org"})
+	if b.Entry != r.Entry || len(b.Grants) != 2 {
+		t.Fatal("a subsequent create overwrote the stored entry")
+	}
+	for _, entry := range []string{r.Entry, "new.example.org"} {
+		if entry != r.Entry {
+			studioRequest(t, StudioRequest{Action: "entry", Entry: entry})
+		}
+		for _, token := range []string{a.Token, b.Token} {
+			rows := snapshotRows(t, token)
+			if len(rows) != 1 || rows[0].ID != a.Nodes[0].ID || rows[0].Connection["server"] != entry {
+				t.Fatal("subscription did not use the saved public entry")
+			}
+		}
+	}
+}
+
 func TestStudioServerSettingsNeverIssueSubscription(t *testing.T) {
 	setupBulkDB(t)
-	settings := StudioRequest{Action: "saveServer", Name: "香港01", Entry: "edge.example.org"}
-	for _, r := range []StudioRequest{settings, {Action: "server"}, settings} {
+	settings := StudioRequest{Action: "entry", Entry: "edge.example.org"}
+	for _, r := range []StudioRequest{settings, {Action: "server"}, {Action: "saveServer", Entry: settings.Entry}} {
 		v := studioRequest(t, r)
-		if v.ServerName != settings.Name || v.Entry != settings.Entry || v.Token != "" || len(v.Grants) != 0 {
+		if bytes.Contains(mustJSON(t, v), []byte(`"ServerName"`)) || v.Entry != settings.Entry || v.Token != "" || len(v.Grants) != 0 {
 			t.Fatal("server settings implicitly authorized an empty or future feed")
 		}
 		rejectGrantRequest(t, 1, StudioRequest{Action: "link", ID: v.Server})
@@ -72,7 +134,7 @@ func TestStudioServerSettingsNeverIssueSubscription(t *testing.T) {
 		t.Fatal(err)
 	}
 	if saved := studioRequest(t, settings); saved.Token != "" || len(saved.Grants) != 1 || saved.Grants[0].ID != id || saved.Grants[0].Name != "All" {
-		t.Fatal("renaming the server changed the subscription")
+		t.Fatal("saving the entry changed the subscription")
 	}
 	if !reflect.DeepEqual(before, snapshotRows(t, token)) {
 		t.Fatal("select-all silently authorized a future node or replaced existing credentials")
@@ -91,7 +153,7 @@ func TestStudioLegacyServerGrantManagement(t *testing.T) {
 	}
 	for _, action := range []string{"disable", "enable", "revoke"} {
 		got := studioRequest(t, StudioRequest{Action: action, ID: v.Server})
-		if got.ServerName != v.ServerName || got.Token != "" {
+		if got.Server != v.Server || got.Token != "" {
 			t.Fatal("managing a legacy link changed the server identity or disclosed credentials")
 		}
 		if action == "enable" {
@@ -102,7 +164,7 @@ func TestStudioLegacyServerGrantManagement(t *testing.T) {
 			t.Fatalf("old token accepted after %s", action)
 		}
 	}
-	after := studioRequest(t, StudioRequest{Action: "saveServer", Name: v.ServerName, Entry: v.Entry})
+	after := studioRequest(t, StudioRequest{Action: "saveServer", Name: "旧版服务器", Entry: v.Entry})
 	if len(after.Grants) != 0 || after.Token != "" {
 		t.Fatal("legacy subscription revived on save")
 	}
@@ -117,19 +179,14 @@ func TestStudioLegacyServerAssignment(t *testing.T) {
 		t.Fatal("failed conversion changed the original subscription")
 	}
 	result := studioRequest(t, StudioRequest{Action: "assign", ID: v.Server, Name: "Mine", Filter: id})
-	if len(result.Grants) != 1 || result.ServerName != v.ServerName || result.Grants[0].Scope != "selected" || result.Grants[0].Ports[id] == 0 {
+	if len(result.Grants) != 1 || result.Server != v.Server || result.Grants[0].Scope != "selected" || result.Grants[0].Ports[id] == 0 {
 		t.Fatal("legacy subscription was not converted in place")
 	}
 	if link := studioRequest(t, StudioRequest{Action: "link", ID: v.Server}); link.Token != v.Token {
 		t.Fatal("conversion changed the existing subscription URL")
 	}
-	snap, err := StudioSnapshot(v.Token, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data := snap.(map[string]any)
-	nodes := data["nodes"].([]studioRow)
-	if data["server_id"] != v.Server || data["server_name"] != v.ServerName+" · Mine" || len(nodes) != 1 || nodes[0].ID != id {
+	nodes, _ := namedStudioFeed(t, v.Token, v.Server, "Mine")
+	if len(nodes) != 1 || nodes[0].ID != id {
 		t.Fatal("wrong identity, scope or binding after conversion")
 	}
 	for _, field := range []string{"uuid", "short_id", "port"} {
@@ -193,6 +250,58 @@ func TestStudioGrantOwnership(t *testing.T) {
 	}
 }
 
+func TestStudioSubscriptionRenameIsolation(t *testing.T) {
+	v := cutoffFixture(t)
+	for _, g := range gates {
+		g.inbound.StreamSettings = bytes.ReplaceAll(g.inbound.StreamSettings, []byte(defaultRelaySNI+":443"), []byte("127.0.0.1:443"))
+	}
+	node := v.Nodes[0].ID
+	create := func(name string) (string, string) {
+		t.Helper()
+		created := studioRequest(t, StudioRequest{Action: "create", Name: name, Scope: "selected", Filter: node})
+		for _, g := range created.Grants {
+			if g.Name == name {
+				return g.ID, created.Token
+			}
+		}
+		t.Fatal("subscription missing after creation")
+		return "", ""
+	}
+	const a, b = "香港中转01-李明", "香港中转01-张三"
+	idA, tokenA := create(a)
+	idB, tokenB := create(b)
+	beforeA, revA := namedStudioFeed(t, tokenA, idA, a)
+	beforeB, revB := namedStudioFeed(t, tokenB, idB, b)
+	if idA == idB || tokenA == tokenB || len(beforeA) != 1 || len(beforeB) != 1 ||
+		beforeA[0].ID != node || beforeB[0].ID != node || beforeA[0].Name != beforeB[0].Name ||
+		beforeA[0].Connection["uuid"] == beforeB[0].Connection["uuid"] || beforeA[0].Connection["port"] == beforeB[0].Connection["port"] {
+		t.Fatal("shared node has inconsistent identity or reused subscription credentials")
+	}
+	keyA, keyB := accessKey{idA, node}, accessKey{idB, node}
+	epA, epB := accessEndpoints[keyA], accessEndpoints[keyB]
+	if epA == nil || epB == nil {
+		t.Fatal("missing active subscription listeners")
+	}
+	peerA, peerB := cutoffStream(t, epA.gate, true), cutoffStream(t, epB.gate, true)
+	for _, invalid := range []string{b, "  "} {
+		rejectGrantRequest(t, 1, StudioRequest{Action: "rename", ID: idA, Name: invalid})
+	}
+	const renamed = "香港中转02-李明"
+	saved := studioRequest(t, StudioRequest{Action: "rename", ID: idA, Name: renamed})
+	if saved.Token != "" || saved.Server != v.Server || studioRequest(t, StudioRequest{Action: "link", ID: idA}).Token != tokenA {
+		t.Fatal("renaming a subscription changed its link or exposed credentials")
+	}
+	afterA, nextA := namedStudioFeed(t, tokenA, idA, renamed)
+	afterB, nextB := namedStudioFeed(t, tokenB, idB, b)
+	if nextA == revA || nextB != revB || !reflect.DeepEqual(afterA, beforeA) || !reflect.DeepEqual(afterB, beforeB) {
+		t.Fatal("rename must only change the chosen subscription's name and revision")
+	}
+	deadline := time.Now().Add(time.Second)
+	if accessEndpoints[keyA] != epA || accessEndpoints[keyB] != epB || peerA.SetDeadline(deadline) != nil || peerB.SetDeadline(deadline) != nil {
+		t.Fatal("rename interrupted a live subscription")
+	}
+}
+
 func TestStudioGrantReassignment(t *testing.T) {
 	v := studioTestServer(t, 1, 1)
 	a, b := v.Nodes[0].ID, v.Nodes[1].ID
@@ -251,7 +360,7 @@ func TestStudioGrantDoesNotFollowRecreatedNode(t *testing.T) {
 
 func TestStudioAutomaticGrantInventory(t *testing.T) {
 	setupBulkDB(t)
-	studioRequest(t, StudioRequest{Action: "saveServer", Name: "Test", Entry: "edge.example.org"})
+	studioRequest(t, StudioRequest{Action: "entry", Entry: "edge.example.org"})
 	a := studioRequest(t, StudioRequest{Action: "create", Name: "A", Scope: "all_nodes"})
 	if a.Token == "" || len(a.Grants) != 1 || a.Grants[0].Scope != "all_nodes" || a.Grants[0].Filter != "" ||
 		string(mustJSON(t, snapshotRows(t, a.Token))) != "[]" {
@@ -289,7 +398,7 @@ func TestStudioAutomaticGrantInventory(t *testing.T) {
 func TestStudioAutomaticGrantRestartAndRollback(t *testing.T) {
 	setupBulkDB(t)
 	t.Cleanup(closeStudioGates)
-	studioRequest(t, StudioRequest{Action: "saveServer", Name: "Test", Entry: "edge.example.org"})
+	studioRequest(t, StudioRequest{Action: "entry", Entry: "edge.example.org"})
 	a := studioRequest(t, StudioRequest{Action: "create", Name: "A", Scope: "all_nodes"})
 	id := a.Grants[0].ID
 	studioRequest(t, StudioRequest{Action: "create", Name: "B", Scope: "all_nodes"})

@@ -22,11 +22,12 @@ export type Grant = {
   Ports?: Record<string, number>;
 };
 
-type Changes = { Grants: Grant[]; Nodes: NodeInfo[]; PreviewNodes?: NodeInfo[] };
+type Changes = { Entry?: string; Grants: Grant[]; Nodes: NodeInfo[]; PreviewNodes?: NodeInfo[] };
 type Scope = 'all_nodes' | 'selected';
 type Assignment = { Name: string; Scope: Scope; Filter: string };
 type Request =
-  | ({ Action: 'create' } & Assignment)
+  | ({ Action: 'create'; Entry?: string } & Assignment)
+  | { Action: 'rename'; ID: string; Name: string }
   | ({ Action: 'assign'; ID: string } & Assignment)
   | { Action: 'link' | 'rotate' | 'enable' | 'disable' | 'revoke'; ID: string };
 export type GrantFeedback = { type: 'error' | 'success'; title: string };
@@ -36,6 +37,7 @@ type Props = {
   grants: Grant[];
   serverID: string;
   configured: boolean;
+  detectedEntry?: string;
   preview?: NodeInfo[];
   nodes: NodeInfo[];
   url: string;
@@ -44,7 +46,7 @@ type Props = {
   onChange: (changes: Changes) => void;
   status: (node: NodeInfo) => string;
 };
-type Draft = { grant?: Grant; name: string; scope: Scope; ids: string[] };
+type Draft = { grant?: Grant; name: string; scope: Scope; ids: string[]; convert?: boolean };
 type Link = { name: string; value: string; failed?: boolean };
 
 const confirmations = {
@@ -112,6 +114,7 @@ function matchesQuery(node: NodeInfo, term: string) {
 export default function Subscriptions({
   serverID,
   configured,
+  detectedEntry,
   preview,
   grants,
   nodes,
@@ -129,6 +132,7 @@ export default function Subscriptions({
   const setError = (title: string) => setFeedback({ type: 'error', title });
   const setNotice = (title: string) => setFeedback({ type: 'success', title });
   const active = useRef(false);
+  const copyAttempt = useRef(0);
   useEffect(() => {
     active.current = true;
     return () => {
@@ -166,9 +170,9 @@ export default function Subscriptions({
         setError(res.msg || '操作失败，请刷新后核对订阅状态。');
         return;
       }
-      const { Grants, Nodes, Token, PreviewNodes } = res.obj;
+      const { Entry, Grants, Nodes, Token, PreviewNodes } = res.obj;
       if (data.Action !== 'link') {
-        onChange({ Grants, Nodes, PreviewNodes: PreviewNodes ?? preview });
+        onChange({ Entry, Grants, Nodes, PreviewNodes: PreviewNodes ?? preview });
         setDraft(undefined);
       }
       if (data.Action === 'link' || data.Action === 'create' || data.Action === 'rotate') {
@@ -185,7 +189,13 @@ export default function Subscriptions({
         else if (await copyLink(value)) setNotice('已复制「' + name + '」的订阅链接。');
         else setLink({ name, value, failed: true });
       } else {
-        const message = { assign: '已保存', disable: '已停用', enable: '已启用', revoke: '已删除' };
+        const message = {
+          assign: '已保存',
+          rename: '已保存',
+          disable: '已停用',
+          enable: '已启用',
+          revoke: '已删除',
+        };
         setNotice(message[data.Action] + '「' + name + '」。');
       }
     } catch {
@@ -203,11 +213,22 @@ export default function Subscriptions({
   const automatic = draft?.scope === 'all_nodes';
   const selected = new Set(draft?.ids);
   const selectedIds = nodes.filter((n) => selected.has(n.node_id)).map((n) => n.node_id);
-  const canSave = validName && !duplicate && (automatic || selectedIds.length > 0);
-  const removed = draft?.grant
-    ? assigned(draft.grant, nodes, preview).filter(
-        (id) => !byId.has(id) || (!automatic && !selected.has(id)),
-      )
+  const grant = draft?.grant;
+  const before = grant ? assigned(grant, nodes, preview) : [];
+  const editable = before.filter((id) => byId.has(id));
+  const scopeChanged =
+    grant &&
+    (draft.convert ||
+      automatic !== includesAll(grant) ||
+      (!automatic &&
+        (editable.length !== selectedIds.length || editable.some((id) => !selected.has(id)))));
+  const renameOnly = grant && !scopeChanged;
+  const canSave =
+    validName &&
+    !duplicate &&
+    (renameOnly ? name !== grant.Name : automatic || selectedIds.length > 0);
+  const removed = scopeChanged
+    ? before.filter((id) => !byId.has(id) || (!automatic && !selected.has(id)))
     : [];
   const notEditable = removed.filter((id) => !byId.has(id)).length;
   const term = query.trim().toLowerCase();
@@ -217,6 +238,9 @@ export default function Subscriptions({
 
   function save() {
     if (!draft || !canSave) return;
+    if (renameOnly) {
+      return request({ Action: 'rename', ID: grant.ID, Name: name }, name);
+    }
     const assignment = {
       Name: name,
       Scope: draft.scope,
@@ -225,7 +249,7 @@ export default function Subscriptions({
     return request(
       draft.grant
         ? { Action: 'assign', ID: draft.grant.ID, ...assignment }
-        : { Action: 'create', ...assignment },
+        : { Action: 'create', ...assignment, ...(detectedEntry ? { Entry: detectedEntry } : {}) },
       name,
     );
   }
@@ -268,15 +292,13 @@ export default function Subscriptions({
           创建订阅
         </Button>
       </div>
-      {!configured || !grants.length ? (
+      {configured && !grants.length && (
         <Typography.Text type="secondary">
-          {!configured
-            ? '请先保存服务器名称和公网地址。'
-            : !nodes.length
-              ? '可以先创建「全部节点」订阅，之后新增的节点会自动加入。'
-              : '点击「创建订阅」，可订阅全部节点或指定节点。'}
+          {!nodes.length
+            ? '可以先创建「全部节点」订阅，之后新增的节点会自动加入。'
+            : '点击「创建订阅」，可订阅全部节点或指定节点。'}
         </Typography.Text>
-      ) : null}
+      )}
       {!draft && feedback && <Alert showIcon {...feedback} />}
       {grants.map((g) => {
         const ids = assigned(g, nodes, preview);
@@ -374,7 +396,7 @@ export default function Subscriptions({
               id="sn-grant-name"
               autoComplete="off"
               maxLength={64}
-              placeholder="例如 李明"
+              placeholder="例如 香港中转01-李明"
               disabled={busy}
               value={draft.name}
               onChange={(e) => setDraft({ ...draft, name: e.target.value })}
@@ -467,6 +489,15 @@ export default function Subscriptions({
                 )}
               </>
             )}
+            {draft.grant?.Scope === 'server' && automatic && (
+              <Checkbox
+                checked={!!draft.convert}
+                disabled={busy}
+                onChange={(e) => setDraft({ ...draft, convert: e.target.checked })}
+              >
+                改用独立端口和凭据
+              </Checkbox>
+            )}
             {draft.grant && legacy(draft.grant) && (
               <Alert
                 type="warning"
@@ -475,7 +506,9 @@ export default function Subscriptions({
                 description={
                   <>
                     {draft.grant.Scope === 'server' &&
-                      '原订阅链接不变，系统将分配独立端口，请在软路由上立即同步。'}
+                      (scopeChanged
+                        ? '原订阅链接不变，系统将分配独立端口，请在软路由上立即同步。'
+                        : '只修改名称会保留原有端口和凭据。')}
                     {oldCredentials}
                   </>
                 }
@@ -505,7 +538,10 @@ export default function Subscriptions({
           open
           title={link.name + ' · 订阅链接'}
           footer={null}
-          onCancel={() => setLink(undefined)}
+          onCancel={() => {
+            copyAttempt.current++;
+            setLink(undefined);
+          }}
         >
           <div className="sn-grant-editor">
             <Typography.Text type="secondary">
@@ -525,7 +561,10 @@ export default function Subscriptions({
               type="primary"
               icon={<CopyOutlined aria-hidden />}
               onClick={async () => {
-                if (await copyLink(link.value)) {
+                const attempt = ++copyAttempt.current;
+                const copied = await copyLink(link.value);
+                if (!active.current || attempt !== copyAttempt.current) return;
+                if (copied) {
                   setNotice('已复制「' + link.name + '」的订阅链接。');
                   setLink(undefined);
                 } else setLink({ ...link, failed: true });

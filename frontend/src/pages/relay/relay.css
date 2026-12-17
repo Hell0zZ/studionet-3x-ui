@@ -323,15 +323,9 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.sn-box {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+.sn-entry {
+  flex-wrap: wrap;
   overflow-wrap: anywhere;
-  gap: 10px;
-  padding: 18px;
-  border: 1px solid #1677ff45;
-  border-radius: 10px;
-  background: #1677ff0a;
 }
 .sn-grants,
 .sn-grant-editor {
@@ -394,9 +388,6 @@
   .sn-simple .sn-row > .ant-input,
   .sn-simple .sn-row > .ant-input-affix-wrapper {
     flex-basis: 100%;
-  }
-  .sn-box {
-    padding: 12px;
   }
 }
 

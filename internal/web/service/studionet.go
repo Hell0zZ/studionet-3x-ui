@@ -82,7 +82,6 @@ type profile struct {
 	QualityDisabled bool `json:",omitempty"`
 	LinkKey         string
 	Nonces          map[string]string
-	ServerName      string `json:",omitempty"`
 	Entry           string
 	Policies        map[string]Policy
 	Lines           map[string]*StudioLine
@@ -125,14 +124,14 @@ type studioItem struct {
 	inbound                                      model.Protocol
 }
 type studioView struct {
-	QualityEnabled                   bool  `json:"quality_enabled"`
-	ServerTime                       int64 `json:"server_time"`
-	Server, Entry, Token, ServerName string
-	Running                          bool
-	Policies                         map[string]Policy
-	Nodes                            []studioItem
-	PreviewNodes                     []studioRow
-	Grants                           []model.StudioGrant
+	QualityEnabled       bool  `json:"quality_enabled"`
+	ServerTime           int64 `json:"server_time"`
+	Server, Entry, Token string
+	Running              bool
+	Policies             map[string]Policy
+	Nodes                []studioItem
+	PreviewNodes         []studioRow
+	Grants               []model.StudioGrant
 }
 
 var studioLock sync.Mutex
@@ -482,15 +481,9 @@ func studioRead(db *gorm.DB, owner int, running bool, now time.Time) (studioView
 	if e == nil {
 		e = db.Where("owner = ?", owner).Order("name").Find(&v.Grants).Error
 		for i, g := range v.Grants {
-			// Older profiles kept the server name on the shared grant. Preserve
-			// it on the next write, even if that write renames or removes the grant.
-			if p.ServerName == "" && g.ID == v.Server && g.Scope == "server" {
-				p.ServerName = g.Name
-			}
 			t := p.linkToken(g)
 			v.Grants[i].CanCopy = t != "" && digest(t) == g.Digest
 		}
-		v.ServerName = p.ServerName
 		if e == nil {
 			e = grantPorts(db, v.Grants)
 		}
@@ -541,11 +534,8 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 			if r.Action == "server" {
 				return v.previewLegacyServer(db)
 			}
-			r.Name = strings.TrimSpace(r.Name)
-			if !subscriptionName.MatchString(r.Name) || !studioHost(r.Entry) {
-				return errStudio
-			}
-			p.ServerName, p.Entry = r.Name, r.Entry
+			// Older panels use saveServer. Names now belong to subscriptions.
+			fallthrough
 		case "entry":
 			if !studioHost(r.Entry) {
 				return errStudio
@@ -640,7 +630,10 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 			}
 			if r.Action == "create" {
 				if p.Entry == "" {
-					return errStudio
+					if !studioHost(r.Entry) {
+						return errStudio
+					}
+					p.Entry = r.Entry
 				}
 				g = model.StudioGrant{ID: uuid.NewString(), Owner: owner, Name: r.Name, Enabled: true}
 			} else if db.Where("owner = ? AND id = ?", owner, r.ID).First(&g).Error != nil {
@@ -678,8 +671,10 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 			if e != nil {
 				return e
 			}
-			if e = plan.reconcile(db, g, v.Nodes, r.Action); e != nil {
-				return e
+			if r.Action != "rename" {
+				if e = plan.reconcile(db, g, v.Nodes, r.Action); e != nil {
+					return e
+				}
 			}
 		default:
 			return errStudio
@@ -698,7 +693,7 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 			}
 		}
 		v.Token = token
-		if e == nil && (r.Action == "saveServer" || g.Scope == "server" && r.Action == "rotate") {
+		if e == nil && (r.Action == "entry" || r.Action == "saveServer" || g.Scope == "server" && (r.Action == "rotate" || r.Action == "rename")) {
 			return v.previewLegacyServer(db)
 		}
 		return e
@@ -843,17 +838,16 @@ func StudioSnapshotFor(token string, running bool, protocols string) (any, error
 		if err != nil {
 			return err
 		}
-		if v.ServerName == "" {
-			v.ServerName = v.Entry
-		}
 		if g.Scope != "server" {
 			v.Server = g.ID
-			if v.ServerName != g.Name {
-				v.ServerName += " · " + g.Name
-			}
 		}
-		b, _ := json.Marshal([]any{v.ServerName, nodes})
-		result = map[string]any{"schema_version": 1, "server_id": v.Server, "server_name": v.ServerName, "generated_at": now, "expires_at": now.Add(30 * time.Minute), "complete": true, "revision": digest(string(b)), "nodes": nodes}
+		b, _ := json.Marshal([]any{g.Name, nodes})
+		result = map[string]any{
+			"schema_version": 1, "server_id": v.Server,
+			"subscription_name": g.Name, "server_name": g.Name, // v1.0.10 reads server_name.
+			"generated_at": now, "expires_at": now.Add(30 * time.Minute),
+			"complete": true, "revision": digest(string(b)), "nodes": nodes,
+		}
 		return nil
 	})
 	if e == nil {

@@ -269,7 +269,7 @@ func TestStudioCloneRetainsDNSAndClearsProbes(t *testing.T) {
 	}
 	after := studioRequest(t, StudioRequest{})
 	p, err := getProfile(studioDB(), 1)
-	if err != nil || after.Server == v.Server || after.ServerName != "" || after.Entry != "" || len(after.Grants) != 0 || p.LinkKey != "" || len(p.Nonces) > 0 {
+	if err != nil || after.Server == v.Server || after.Entry != "" || len(after.Grants) != 0 || p.LinkKey != "" || len(p.Nonces) > 0 {
 		t.Fatal("clone retained identity or keys")
 	}
 	if after.Nodes[0].Country != "MY" || after.Nodes[0].DNS != (Policy{"google", true}) || after.Policies["TH"] != (Policy{"quad9", true}) || after.Nodes[1].DNS != (Policy{"cloudflare", false}) {

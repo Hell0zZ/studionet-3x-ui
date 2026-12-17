@@ -1,7 +1,7 @@
 import { countries } from './countries';
 import type { IPQuality } from './RoyalQuality';
 import CountrySelect from './CountrySelect';
-import { publicEntry, subscriptionURL } from './address';
+import { publicEntry, subscriptionURL, validEntry } from './address';
 import {
   useEffect,
   useEffectEvent,
@@ -45,7 +45,6 @@ export type NodeInfo = {
 };
 type View = {
   PreviewOrigin?: string;
-  ServerName: string;
   Entry: string;
   Server: string;
   Running: boolean;
@@ -70,7 +69,7 @@ type EditableNode = Pick<NodeInfo, 'name' | 'type' | 'country' | 'node_id' | 'en
   sni?: string;
 };
 export type NodeEditor = { edit: (n: EditableNode) => void };
-export type SubscriptionDraft = { name?: string; entry?: string };
+export type SubscriptionDraft = { entry?: string };
 export default function StudioNet({
   reload,
   onEntry,
@@ -83,19 +82,30 @@ export default function StudioNet({
   draftRef?: RefObject<SubscriptionDraft>;
 }) {
   const [busy, setBusy] = useState(!!draftRef);
-  const [view, setView] = useState<View>(),
-    [error, setError] = useState(''),
-    [entry, setEntry] = useState('');
-  const [name, setName] = useState('');
-  const [notice, setNotice] = useState('');
+  const [view, setView] = useState<View>();
+  const [error, setError] = useState('');
+  const [entryDraft, setEntryDraft] = useState<string>();
   const [grantFeedback, setGrantFeedback] = useState<GrantFeedback>();
+  useEffect(() => {
+    if (grantFeedback?.type !== 'success') return;
+    // A repeated action with identical text still gets its own three seconds.
+    const timer = window.setTimeout(() => {
+      setGrantFeedback((current) => (current === grantFeedback ? undefined : current));
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [grantFeedback]);
   const [sni, setSNI] = useState('');
   const [line, setLine] = useState<EditableNode>(),
     [country, setCountry] = useState(''),
     [label, setLabel] = useState('');
-  const [editing, setEditing] = useState(false);
   const url = subscriptionURL(view?.PreviewOrigin || location.origin, window.X_UI_BASE_PATH || '/');
   const [detected, setDetected] = useState('');
+  const currentEntry = view?.Entry || detected;
+  const entry = entryDraft ?? '';
+  function changeEntryDraft(value?: string) {
+    if (draftRef) draftRef.current = { entry: value };
+    setEntryDraft(value);
+  }
   async function detect() {
     const status = await HttpUtil.get<{ publicIP?: { ipv4?: string; ipv6?: string } }>(
       '/panel/api/server/status',
@@ -109,8 +119,8 @@ export default function StudioNet({
       publicEntry(location.hostname.replace(/^\[|\]$/g, ''))
     );
   }
-  // Only name and address drafts survive page changes. Fetch links on demand.
-  const initialLoad = useEffectEvent(() => run('server', {}, true));
+  // Retain only the address draft across sections. Fetch links on demand.
+  const initialLoad = useEffectEvent(() => run());
   const started = useRef(false);
   useEffect(() => {
     if (draftRef && !started.current) {
@@ -118,38 +128,40 @@ export default function StudioNet({
       void initialLoad();
     }
   }, [draftRef]);
-  async function run(Action = 'server', fields: Record<string, unknown> = {}, restore = false) {
+  async function run(Action = 'server', fields: Record<string, unknown> = {}) {
     setBusy(true);
     setError('');
-    setNotice('');
     setGrantFeedback(undefined);
-    const res = await HttpUtil.post<View>(
-      '/panel/api/xray/studio',
-      { Action, ...fields },
-      { silent: true },
-    );
-    if (!res.success || !res.obj) {
+    try {
+      const res = await HttpUtil.post<View>(
+        '/panel/api/xray/studio',
+        { Action, ...fields },
+        { silent: true },
+      );
+      if (!res.success || !res.obj) {
+        setError(res.msg || '读取失败，请刷新重试。');
+        return;
+      }
+      if (res.obj.Entry) onEntry(res.obj.Entry);
+      if (Action === 'line') {
+        setLine(undefined);
+        await reload?.();
+        return;
+      }
+      const auto = res.obj.Entry ? '' : res.obj.PreviewOrigin ? '203.0.113.25' : await detect();
+      setDetected(auto);
+      if (Action === 'entry') {
+        setView({ ...res.obj, PreviewNodes: res.obj.PreviewNodes ?? view?.PreviewNodes });
+        changeEntryDraft();
+        setGrantFeedback({ type: 'success', title: '公网地址已保存，软路由下次同步时更新。' });
+      } else {
+        setView(res.obj);
+        setEntryDraft(draftRef?.current.entry);
+      }
+    } catch {
+      setError('请求中断，请刷新后核对设置。');
+    } finally {
       setBusy(false);
-      setError(res.msg || '读取失败，请刷新重试。');
-      return;
-    }
-    if (res.obj.Entry) onEntry(res.obj.Entry);
-    if (Action === 'line') {
-      setLine(undefined);
-      await reload?.();
-      setBusy(false);
-      return;
-    }
-    const auto = res.obj.Entry ? '' : res.obj.PreviewOrigin ? '203.0.113.25' : await detect();
-    setBusy(false);
-    setDetected(auto);
-    setView(res.obj);
-    if (draftRef && !restore) draftRef.current = {};
-    setName(draftRef?.current.name ?? res.obj.ServerName ?? '');
-    setEntry(draftRef?.current.entry ?? (res.obj.Entry || auto));
-    setEditing(draftRef?.current.entry !== undefined);
-    if (Action === 'saveServer') {
-      setNotice(view?.ServerName ? '设置已保存，软路由下次同步时更新。' : '服务器设置已保存。');
     }
   }
   useImperativeHandle(ref, () => ({ edit }));
@@ -188,97 +200,75 @@ export default function StudioNet({
     n.health === 'offline' && view?.Running ? '正在应用' : health[n.health] || '不可用';
   const grants = view && (
     <div className="sn-simple">
-      <div className="sn-box">
-        <label htmlFor="sn-name">
-          <strong>本服务器名称</strong>
-        </label>
-        <div className="sn-row">
-          <Input
-            id="sn-name"
-            disabled={busy}
-            value={name}
-            maxLength={64}
-            placeholder="例如 香港服务器01"
-            onChange={(e) => {
-              if (draftRef) draftRef.current.name = e.target.value;
-              setName(e.target.value);
-            }}
-          />
-          {(view.Entry || detected) && !editing && (
-            <Button
-              type={name.trim() === view.ServerName ? 'default' : 'primary'}
-              disabled={!name.trim() || name.trim() === view.ServerName}
-              loading={busy}
-              onClick={() => run('saveServer', { Name: name.trim(), Entry: entry })}
-            >
-              保存名称
-            </Button>
-          )}
-        </div>
-        {(view.Entry || detected) && !editing && (
+      {currentEntry && entryDraft === undefined ? (
+        <div className="sn-row sn-entry">
           <Typography.Text type="secondary">
-            {view.Entry ? '公网地址' : '已识别服务器公网 IP'}　{view.Entry || detected}
-            <Button
-              type="link"
-              size="small"
-              aria-label="修改公网地址"
-              disabled={busy}
-              onClick={() => setEditing(true)}
-            >
-              修改
-            </Button>
+            {view.Entry ? '公网地址' : '已识别服务器公网 IP'}
           </Typography.Text>
-        )}
-        {(!view.Entry && !detected) || editing ? (
-          <>
+          <span>{currentEntry}</span>
+          <Button
+            type="link"
+            size="small"
+            aria-label="修改公网地址"
+            disabled={busy}
+            onClick={() => {
+              setGrantFeedback(undefined);
+              changeEntryDraft(currentEntry);
+            }}
+          >
+            修改
+          </Button>
+        </div>
+      ) : (
+        <>
+          <div className="sn-row">
             <label htmlFor="sn-host">服务器公网地址</label>
-            {!view.Entry && !detected && (
-              <Typography.Text type="secondary">
-                暂未识别到公网 IP，请刷新重试，或手动填写服务器地址。
-              </Typography.Text>
-            )}
             <Input
               id="sn-host"
               disabled={busy}
               value={entry}
+              maxLength={253}
+              status={entry && !validEntry(entry) ? 'error' : undefined}
               placeholder="公网 IP 或域名，不带端口"
-              onChange={(e) => {
-                if (draftRef) draftRef.current.entry = e.target.value.trim();
-                setEntry(e.target.value.trim());
-              }}
+              onChange={(e) => changeEntryDraft(e.target.value.trim())}
             />
-            <Space>
-              <Button
-                type="primary"
-                loading={busy}
-                disabled={!entry || !name.trim()}
-                onClick={() => run('saveServer', { Name: name.trim(), Entry: entry })}
-              >
-                保存设置
+            <Button
+              type="primary"
+              loading={busy}
+              disabled={!validEntry(entry) || entry === view.Entry}
+              onClick={() => run('entry', { Entry: entry })}
+            >
+              保存地址
+            </Button>
+            {currentEntry && (
+              <Button disabled={busy} onClick={() => changeEntryDraft()}>
+                取消
               </Button>
-              {editing && (
-                <Button
-                  disabled={busy}
-                  onClick={() => {
-                    if (draftRef) delete draftRef.current.entry;
-                    setEntry(view.Entry || detected);
-                    setEditing(false);
-                  }}
-                >
-                  取消
-                </Button>
-              )}
-            </Space>
-          </>
-        ) : null}
-      </div>
+            )}
+          </div>
+          {entry && !validEntry(entry) ? (
+            <Typography.Text type="danger">
+              请输入有效的公网 IP 或域名，不含协议、端口和路径。
+            </Typography.Text>
+          ) : !currentEntry ? (
+            <Typography.Text type="secondary">
+              未识别到公网 IP，请填写并保存服务器公网地址后再创建订阅。
+            </Typography.Text>
+          ) : (
+            entry !== currentEntry && (
+              <Typography.Text type="secondary">
+                保存前，创建订阅仍使用 {currentEntry}。
+              </Typography.Text>
+            )
+          )}
+        </>
+      )}
       {view.PreviewOrigin && (
         <Typography.Text type="secondary">
           本地演示 · 公网 IP 和订阅链接均为模拟数据
         </Typography.Text>
       )}
-      {notice && <Alert showIcon type="success" title={notice} />}
-      {view.Entry && !url && (
+      {currentEntry && !url && (
         <Alert
           type="warning"
           showIcon
@@ -289,7 +279,8 @@ export default function StudioNet({
       <Subscriptions
         grants={view.Grants ?? []}
         serverID={view.Server}
-        configured={!!(view.ServerName && view.Entry)}
+        configured={!!currentEntry}
+        detectedEntry={view.Entry ? undefined : detected}
         nodes={view.Nodes ?? []}
         preview={view.PreviewNodes}
         feedback={grantFeedback}
@@ -297,14 +288,14 @@ export default function StudioNet({
         url={url}
         busy={busy}
         setBusy={(pending) => {
-          if (pending) {
-            setNotice('');
-            setError('');
-          }
+          if (pending) setError('');
           setBusy(pending);
         }}
         status={nodeStatus}
-        onChange={(changes) => setView({ ...view, ...changes })}
+        onChange={({ Entry, ...changes }) => {
+          if (Entry) onEntry(Entry);
+          setView({ ...view, ...changes, Entry: Entry || view.Entry });
+        }}
       />
     </div>
   );

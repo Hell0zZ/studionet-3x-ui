@@ -6,7 +6,7 @@
 
 1. 使用 URL 解析器，允许 HTTP 或 HTTPS、无用户信息、无查询字符串、路径以 /studionet/v1/nodes 结束。保留面板基础路径。片段必须完整匹配 `^#token=([A-Z2-7]{52})$`。禁止将整条链接写入日志。
 2. 提取令牌，清除 URL 片段。向剩余地址发 GET，设置 `Authorization: Bearer <token>`。HTTPS 严格验证证书，HTTP 明文传输密码和令牌，不得自动降级。禁止重定向和 URL 查询参数传密。响应 JSON 禁止缓存。直接在浏览器打开链接不会附带认证头。旧版双字段配置仍按原方式请求。
-3. 首次在「一键中转 → 订阅管理」填写本服务器名称，核对公网地址后保存。保存名称不会生成订阅。点击「创建订阅」，填写名称，按使用者分别复制链接。修改名称不改变链接。添加第二台服务器时另粘贴一次，分别刷新。
+3. 在「一键中转 → 订阅管理」核对公网地址。首次创建订阅时自动保存识别到的地址，也可手动修改。点击「创建订阅」，填写可区分来源的名称，按使用者分别复制链接。每个订阅只需在软路由粘贴一次。修改订阅名称不改变链接、端口或连接凭据。
 
 ## 订阅与撤权
 
@@ -30,9 +30,9 @@
 | 从 B 移除 3 | 只断开 B 的 3，再分配时生成新凭据 | B 的完整快照移除 3 |
 | 重置 B 的链接 | B 的旧链接和旧节点凭据失效 | 用新链接更新原来源，并核对新端口 |
 
-授权状态持久化在面板数据库中。服务端在提交时断开连接，不等待 30 分钟同步。软路由请使用 StudioNet 手机管理 v1.0.10 或更新版本。旧版全量来源保留原 server_id。每份新订阅的 server_id 为独立 UUID，server_name 形如「服务器名 · 李明 A」。同一物理节点的 node_id 不变。永远按 (server_id, node_id) 区分凭据、缓存与设备绑定，包括共用节点。收到 401 清除该来源的连接凭据，保持绑定并阻断设备，禁止自动改用另一个来源。
+授权状态持久化在面板数据库中。服务端在提交时断开连接，不等待 30 分钟同步。软路由请使用 StudioNet 手机管理 v1.0.10 或更新版本。旧版全量来源保留原 server_id。每份新订阅的 server_id 为独立 UUID。同一物理节点的 node_id 不变。永远按 (server_id, node_id) 区分凭据、缓存与设备绑定，包括共用节点。收到 401 清除该来源的连接凭据，保持绑定并阻断设备，禁止自动改用另一个来源。
 
-**升级注意**　旧版全量链接保留原订阅地址和绑定，继续包含新增节点。首次编辑并保存后，改用独立端口和凭据，按所选范围同步。请核对放行端口并在软路由上立即同步。
+**升级注意**　旧版全量链接保留原订阅地址和绑定，继续包含新增节点。仅改名时沿用原端口和凭据。更改范围或明确选择转换为独立凭据后，按所选范围同步并启用独立端口和凭据。请核对放行端口并在软路由上立即同步。
 
 旧版全量订阅和节点管理中的单独分享链接、二维码使用原节点凭据。停用或删除旧版订阅能阻止后续拉取，但已经下载的原节点凭据无法按人撤回。编辑或重置链接也无法收回这些凭据。若曾外发，请停用旧节点并重建，再分配新订阅。恢复旧数据库可能恢复此前已撤销的授权。
 
@@ -47,7 +47,9 @@
 
 ## 软路由展示约定
 
-读取顶层 server_name（非空字符串）作为服务器分组标题，逐个显示 nodes[].name 作为节点名称。例如「香港服务器01 → MY-01」和「香港服务器02 → MY-01」。如果旧服务端未返回 server_name，沿用本地来源名或域名。按 server_id 去重，按 (server_id, node_id) 绑定。重名不合并，改名只更新显示，绝不迁移绑定。新增或删除节点仅影响对应来源。链接片段不包含显示名，刷新快照获取最新名称。
+面板直接下发订阅名称，不再拼接服务器名称。StudioNet 手机管理 v1.0.11 起优先读取顶层 `subscription_name`，缺失时读取 `server_name`，再回退到本地来源名或域名。服务端将这两个字段设为相同的订阅名称，以兼容 v1.0.10。
+
+在订阅列表、节点列表、手机绑定和换线窗口同时展示来源订阅和节点名（`nodes[].name`），例如「香港中转01-李明 → MY-01」和「香港中转01-张三 → MY-01」。按 server_id 去重，按 (server_id, node_id) 绑定。重名不合并，改名只更新显示。新增或删除节点仅影响对应来源。链接片段不包含显示名，刷新快照获取最新名称。
 
 ### 节点名称和出口国家自动同步
 
@@ -63,7 +65,7 @@ health=ready 表示已启用且入站、出站、运行配置满足发布条件�
 
 见 [正常](examples/studionet/ok.json)、[停用](examples/studionet/disabled.json)、[清空](examples/studionet/empty.json)。示例均为虚构数据，时间固定。除节点顶层 protocol、connection、resolver_country、paused_at、block_reason 外下列字段必填，不使用 null。
 
-- schema_version 为整数 1，complete 必须为布尔 true。server_id 和 node_id 为 UUID 字符串，用二者联合绑定。revision 为 [server_name, nodes] 紧凑 JSON 的 SHA256 十六进制字符串，仅判等。generated_at 和 expires_at 为 UTC RFC3339 字符串，有效期 30 分钟。nodes 为数组，ID 不得重复。
+- schema_version 为整数 1，complete 必须为布尔 true。server_id 和 node_id 为 UUID 字符串，用二者联合绑定。revision 为 [subscription_name, nodes] 紧凑 JSON 的 SHA256 十六进制字符串，仅判等。generated_at 和 expires_at 为 UTC RFC3339 字符串，有效期 30 分钟。nodes 为数组，ID 不得重复。
 - name、type（residential 或 server_direct）、country（两位大写国家代码）、exit_ip、checked_at、health 均为字符串。未知国家、出口或未测时间用空串。enabled 为管理开关布尔值。仅 enabled 且 health 为 ready 才允许连接。其他状态如 applying、pending、disabled、offline、failed、changed、unknown、stale 均须阻断且无 connection。
 - 新建住宅线路必须指定 country，支持 US、ID、GB、VN、TH、MY、PH、ES、MX、DE、FR、IT、BR、JP、SG、AT、BE、NL、PL、PT。直连和未补录的历史线路允许为空。不要通过出口 IP 推断或覆盖 country。已选国家的节点自动使用该国家策略，忽略旧的线路级覆盖设置，未配置时采用 Quad9。修改国家后按最新订阅更新节点 DNS 和缓存。
 - 可选的 resolver_country 表示最近一次检测到的 DNS 解析器国家，缺失表示未知。不要用它覆盖 country。公共 DNS 的实际服务地点可能不同。有效的 CN 结果会立即暂停该节点，其他地区不符仅提醒。

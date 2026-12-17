@@ -1,9 +1,10 @@
 """Run with python3 tests/studionet/ss.py <local panel image>.
 
-All three containers share an isolated loopback network. Preload the two
+All containers share an isolated loopback network. Preload the two
 client images below and a StudioNet panel image before running this test.
 """
 import json
+import re
 import secrets
 import subprocess
 import sys
@@ -118,43 +119,71 @@ def test(panel, client):
     assert all(detail[k] == ss[k] for k in ("port", "method", "password"))
     cfg = json.loads(docker("exec", panel, "cat", "/app/bin/config.json").stdout)
     assert [x["protocol"] for x in cfg["inbounds"] if x["protocol"] in ("vless", "shadowsocks")] == ["shadowsocks"]
-    grant = request(STUDIO, dict(Action="saveServer", Name="test", Entry="edge.example.org"))
+    name = "香港中转01-李明"
+    grant = request(STUDIO, dict(Action="create", Name=name, Entry="edge.example.org", Scope="all_nodes"))
+    assert grant["Token"] and len(grant["Grants"]) == 1
+    sub = grant["Grants"][0]
+    assert sub["ID"] and sub["Scope"] == "all_nodes" and sub["Enabled"] and sub["Name"] == name
+    sub_port = sub["Ports"][row["node_id"]]
+    assert sub_port != ss["port"]
+    sub_password = None
+    direct = None
 
     def check_feed(vless_names):
+        nonlocal sub_password
         admin = request(STUDIO, dict(Action="server"))
+        assert not admin.get("Token") and grant["Token"] not in json.dumps(admin)
+        assert len(admin["Grants"]) == 1 and admin["Grants"][0]["ID"] == sub["ID"]
+        assert admin["Grants"][0]["Name"] == name
+        ports = admin["Grants"][0]["Ports"]
+        assert ports[row["node_id"]] == sub_port
         legacy = request("studionet/v1/nodes", token=grant["Token"])
         modern = request("studionet/v1/nodes", token=grant["Token"], protocols="vless,ss")
         assert legacy["complete"] and modern["complete"]
         assert [n["name"] for n in legacy["nodes"]] == vless_names
         expected = sorted([*vless_names, "SS-test"])
         assert sorted(n["name"] for n in modern["nodes"]) == expected
-        assert sorted(n["name"] for n in admin["PreviewNodes"]) == expected
-        assert all("connection" not in n for n in admin["PreviewNodes"])
+        assert sorted(n["name"] for n in admin["Nodes"]) == expected
+        assert all("connection" not in n for n in admin["Nodes"])
         for feed in (legacy, modern):
+            assert feed["server_id"] == sub["ID"]
+            assert feed["server_name"] == feed["subscription_name"] == name
             for n in feed["nodes"]:
                 if n["name"] in vless_names:
-                    assert n["connection"]["protocol"] == "vless"
+                    conn = n["connection"]
+                    assert conn["protocol"] == "vless" and conn["server"] == "edge.example.org"
+                    assert conn["port"] == ports[n["node_id"]] and conn["port"] != direct["port"]
+                    assert conn["uuid"] and conn["uuid"] != direct["uuid"]
+                    assert conn["short_id"] and conn["short_id"] != direct["shortId"]
 
         def ss_row(nodes):
             return next(n for n in nodes if n["node_id"] == row["node_id"])
 
         node = ss_row(modern["nodes"])
-        assert node["protocol"] == ss_row(admin["PreviewNodes"])["protocol"] == "ss"
+        assert node["protocol"] == ss_row(admin["Nodes"])["protocol"] == "ss"
         assert node["health"] == ss_row(admin["Nodes"])["health"]
         if node["health"] == "ready":
-            assert node["connection"] == dict(server="edge.example.org", port=ss["port"], protocol="ss",
-                                              transport="tcp", cipher="aes-128-gcm", password=ss["password"], udp=False)
-            assert json.dumps(modern).count(ss["password"]) == 1
+            if sub_password is None:
+                sub_password = node["connection"]["password"]
+                assert re.fullmatch(r"[A-Z2-7]{26}", sub_password)
+                assert sub_password not in (ss["password"], upstream_pw)
+            assert node["connection"] == dict(server="edge.example.org", port=sub_port, protocol="ss",
+                                              transport="tcp", cipher="aes-128-gcm", password=sub_password, udp=False)
+            assert json.dumps(modern).count(sub_password) == 1
         else:
-            assert "connection" not in node and ss["password"] not in json.dumps(modern)
-        assert upstream_pw not in json.dumps(modern)
+            assert "connection" not in node and sub_password not in json.dumps(modern)
+        assert upstream_pw not in json.dumps(modern) and ss["password"] not in json.dumps(modern)
         public_data = json.dumps([grant, rows, request(RELAY)["obj"], admin, legacy])
-        for secret in (ss["password"], upstream_pw):
+        for secret in (ss["password"], sub_password, upstream_pw):
             assert secret not in public_data
         return node
 
     assert check_feed([])["health"] == "ready"
-    request(RELAY, dict(inbound="vless", protocol="direct"))
+    name = "香港中转01-张三"
+    request(STUDIO, dict(Action="rename", ID=sub["ID"], Name=name))
+    assert request(STUDIO, dict(Action="link", ID=sub["ID"]))["Token"] == grant["Token"]
+    assert check_feed([])["health"] == "ready"
+    direct = request(RELAY, dict(inbound="vless", protocol="direct"))
     vless = ["服务器直连"]
     assert check_feed(vless)["health"] == "ready"
     print("PASS standalone SS, legacy VLESS-only feed and negotiated VLESS + SS feed", flush=True)
@@ -164,34 +193,41 @@ def test(panel, client):
     docker("exec", "-d", panel, "sh", "-ec", "echo $$ >/tmp/proxy.pid; exec nc -lk -p 11001 -e /tmp/mock")
     wait_port(11001)
     start = "while [ ! -f /tmp/config ]; do sleep .1; done; exec ss-local -c /tmp/config"
-    with container(SS, "container:" + panel, start, "--platform", "linux/amd64") as local:
-        put(local, "config", json.dumps(dict(server="127.0.0.1", server_port=ss["port"],
-                                            local_address="127.0.0.1", local_port=10080,
-                                            method=ss["method"], password=ss["password"])))
-        wait_port(10080)
+    # Exercise the standalone share and the subscription with independent clients.
+    with container(SS, "container:" + panel, start, "--platform", "linux/amd64") as local, \
+            container(SS, "container:" + panel, start, "--platform", "linux/amd64") as guest:
+        for cid, port, password, proxy in ((local, ss["port"], ss["password"], 10080),
+                                           (guest, sub_port, sub_password, 10081)):
+            put(cid, "config", json.dumps(dict(server="127.0.0.1", server_port=port,
+                                               local_address="127.0.0.1", local_port=proxy,
+                                               method=ss["method"], password=password)))
+            wait_port(proxy)
 
         def probe(expect_upstream):
-            r = curl("--socks5-hostname", "127.0.0.1:10080", TARGET)
-            if expect_upstream:
-                assert r.returncode == 0 and r.stdout == "upstream", "SS to mock upstream"
-            else:
-                assert r.returncode != 0 and not r.stdout, "unexpected SS connectivity"
+            for proxy in (10080, 10081):
+                r = curl("--socks5-hostname", f"127.0.0.1:{proxy}", TARGET)
+                if expect_upstream:
+                    assert r.returncode == 0 and r.stdout == "upstream", ("SS to mock upstream", proxy)
+                else:
+                    assert r.returncode != 0 and not r.stdout, ("unexpected SS connectivity", proxy)
 
         probe(True)
         for enabled in (False, True):
             request("panel/api/inbounds/setEnable/" + str(row["id"]), dict(enable=str(enabled).lower()))
-            wait_port(ss["port"], enabled)
+            # The primary gate may keep its listening socket while dropping traffic.
+            # Subscription listeners must close, and neither client may pass data.
+            wait_port(sub_port, enabled)
             assert check_feed(vless)["health"] == ("ready" if enabled else "disabled")
             probe(enabled)
         print("PASS ss-local 3.3.4, HTTP CONNECT, disable and re-enable", flush=True)
         docker("exec", panel, "sh", "-ec", 'kill "$(cat /tmp/proxy.pid)"')
         wait_port(11001, False)
         assert json.loads(curl(TARGET).stdout)["obj"], "direct control must remain reachable"
-        assert listening(10080) and listening(ss["port"])
+        assert all(listening(p) for p in (10080, 10081, ss["port"], sub_port))
         probe(False)
         print("PASS no direct fallback with a failed upstream", flush=True)
     logs = docker("logs", panel)
-    assert all(secret not in logs.stdout + logs.stderr for secret in (ss["password"], upstream_pw, grant["Token"]))
+    assert all(secret not in logs.stdout + logs.stderr for secret in (ss["password"], sub_password, upstream_pw, grant["Token"]))
     print("PASS no credentials in lists, previews or panel logs", flush=True)
 
 

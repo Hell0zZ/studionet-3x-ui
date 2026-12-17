@@ -100,7 +100,7 @@ it.each(['socks', 'http', 'direct'])(
   },
 );
 
-import { publicEntry, subscriptionURL } from '@/pages/relay/address';
+import { publicEntry, subscriptionURL, validEntry } from '@/pages/relay/address';
 it('accepts public addresses and rejects private, loopback, placeholder and invalid IPs', () => {
   for (const ip of [
     '127.0.0.1',
@@ -117,6 +117,22 @@ it('accepts public addresses and rejects private, loopback, placeholder and inva
   ])
     expect(publicEntry(ip)).toBe('');
   for (const ip of ['8.8.8.8', '2606:4700:4700::1111']) expect(publicEntry(ip)).toBe(ip);
+});
+it('validates manual subscription hosts before saving', () => {
+  for (const host of ['edge.example.org', '8.8.8.8', '2606:4700:4700::1111'])
+    expect(validEntry(host)).toBe(true);
+  for (const host of [
+    'https://edge.example.org',
+    'example.org:123',
+    'user@example.org',
+    '127.0.0.1',
+    '999.1.2.3',
+    'localhost',
+    'a..b',
+    'foo.-com',
+    '::1',
+  ])
+    expect(validEntry(host)).toBe(false);
 });
 it('preserves the HTTPS subscription origin, port and base path, and blocks localhost', () => {
   expect(subscriptionURL('https://panel.example.org:2053', '/secret')).toBe(

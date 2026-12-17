@@ -405,48 +405,46 @@ func TestStudioAllNodes(t *testing.T) {
 		t.Fatal("scope or health gate")
 	}
 }
-func TestStudioServerName(t *testing.T) {
+func TestStudioLegacyServerDisplayName(t *testing.T) {
 	setupBulkDB(t)
 	for i, req := range []RelayRequest{sampleRelay(1), {Protocol: "direct"}} {
 		if _, e := req.Create(i+1, nil); e != nil {
 			t.Fatal(e)
 		}
 	}
-	r := StudioRequest{Action: "saveServer", Name: "香港服务器01", Entry: "edge.example.org"}
-	v := legacyStudioGrant(t, "server", r.Name, "", r.Entry)
-	if _, e := StudioAdmin(2, r); e == nil {
-		t.Fatal("non-owner")
+	const original = "香港中转01"
+	v := legacyStudioGrant(t, "server", original, "", "edge.example.org")
+	// An upgraded database may still have an independent server name.
+	if err := studioDB().Exec("UPDATE studio_profiles SET data = json_set(data, '$.ServerName', '旧服务器') WHERE owner = 1").Error; err != nil {
+		t.Fatal(err)
 	}
-	first, e := StudioSnapshot(v.Token, true)
-	if e != nil {
-		t.Fatal(e)
-	}
-	a := first.(map[string]any)
-	nodes := a["nodes"].([]studioRow)
-	if a["server_name"] != r.Name || len(nodes) != 2 || nodes[0].Name != "MY-01" || nodes[1].Name != "服务器直连" {
+	nodes, _ := namedStudioFeed(t, v.Token, v.Server, original)
+	if len(nodes) != 2 || nodes[0].Name != "MY-01" || nodes[1].Name != "服务器直连" {
 		t.Fatal("incorrect labels")
 	}
-	r.Name = "香港服务器02"
+	r := StudioRequest{Action: "saveServer", Name: "旧版服务器名称", Entry: "new.example.org"}
+	rejectGrantRequest(t, 2, r)
 	u := studioRequest(t, r)
-	if u.Token != "" || u.Server != v.Server || len(u.Grants) != 1 || u.Grants[0].Name != v.ServerName || studioRequest(t, StudioRequest{Action: "link", ID: v.Server}).Token != v.Token {
-		t.Fatal("identity changed")
+	updated, rev := namedStudioFeed(t, v.Token, v.Server, original)
+	if u.Token != "" || u.Entry != r.Entry || len(u.Grants) != 1 || u.Grants[0].Name != original ||
+		len(updated) != len(nodes) || updated[0].Connection["server"] != r.Entry {
+		t.Fatal("legacy saveServer should only update the entry")
 	}
-	second, e := StudioSnapshot(v.Token, true)
-	if e != nil {
-		t.Fatal(e)
-	}
-	b := second.(map[string]any)
-	if b["server_name"] != r.Name || a["revision"] == b["revision"] || b["nodes"].([]studioRow)[0].ID != nodes[0].ID {
-		t.Fatal("rename failed")
+	const renamed = "香港中转01-李明"
+	studioRequest(t, StudioRequest{Action: "rename", ID: v.Server, Name: renamed})
+	after, next := namedStudioFeed(t, v.Token, v.Server, renamed)
+	if next == rev || len(after) != len(nodes) || after[0].ID != nodes[0].ID || after[1].ID != nodes[1].ID ||
+		studioRequest(t, StudioRequest{Action: "link", ID: v.Server}).Token != v.Token {
+		t.Fatal("renaming a legacy subscription changed its identity, bindings or link")
 	}
 	rotated := studioRequest(t, StudioRequest{Action: "rotate", ID: v.Server})
 	if _, err := StudioSnapshot(v.Token, true); err != ErrStudioAuth {
 		t.Fatal("old link still works")
 	}
-	if rotated.Token == v.Token || rotated.ServerName != r.Name || snapshotRows(t, rotated.Token)[0].ID != nodes[0].ID {
+	rows, _ := namedStudioFeed(t, rotated.Token, v.Server, renamed)
+	if rotated.Token == v.Token || len(rows) != len(nodes) || rows[0].ID != nodes[0].ID {
 		t.Fatal("reset changed identity")
 	}
-
 }
 
 func TestStudioAutomaticCountryDNS(t *testing.T) {
