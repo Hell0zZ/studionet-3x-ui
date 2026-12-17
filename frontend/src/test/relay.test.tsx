@@ -644,8 +644,13 @@ it('previews all nodes in the existing full subscription and falls back to edita
   renderWithProviders(<RelayPage />);
   fireEvent.click(screen.getByText('订阅管理'));
   await screen.findByText('2 个节点');
-  expectFlag(screen.getByText(/甲线路 · VLESS/), 'MY');
-  expectFlag(screen.getByText(/乙线路 · SS.*已停用/), 'TH');
+  const first = screen.getByRole('row', { name: /甲线路/ });
+  const second = screen.getByRole('row', { name: /乙线路/ });
+  expectFlag(first, 'MY');
+  expectFlag(second, 'TH');
+  expect(within(first).getByText('VLESS')).toBeTruthy();
+  expect(within(second).getByText('SS')).toBeTruthy();
+  expect(within(second).getByText('已停用')).toBeTruthy();
   expect(screen.getByText('旧链接')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: /^刷\s*新$/ }));
   await screen.findByText('1 个节点');

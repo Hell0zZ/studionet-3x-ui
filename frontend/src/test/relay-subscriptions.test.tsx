@@ -39,6 +39,8 @@ const main = {
 const path = '/panel/api/xray/studio';
 const subscriptions = () => renderWithProviders(<RelayPage path="/relay#subscription" />);
 const row = (name: string) => within(screen.getByRole('article', { name }));
+const nodeRow = (subscription: string, node: string) =>
+  within(row(subscription).getByRole('row', { name: new RegExp(node) }));
 const click = (button: HTMLElement) => fireEvent.click(button);
 
 afterEach(() => {
@@ -90,14 +92,47 @@ it('creates overlapping subscriptions from a single list and preserves unsaved s
   click(screen.getByText('复制订阅链接'));
   await screen.findByText(/已复制「张三」/);
   expect(copy).toHaveBeenCalledWith(link.value);
-  expect(row('李明').getByText(/线路3 .*TCP 32103/)).toBeTruthy();
-  expect(row('张三').getByText(/线路3 .*TCP 32203/)).toBeTruthy();
+  expect(nodeRow('李明', '线路3').getByText('32103')).toBeTruthy();
+  expect(nodeRow('张三', '线路3').getByText('32203')).toBeTruthy();
   expect(row('李明').getByText(/中国大陆 DNS/)).toBeTruthy();
   expect(screen.getByDisplayValue('draft.example.org')).toBeTruthy();
   expect(post).toHaveBeenCalledTimes(2);
 });
 
 const full = { ...a, Name: '自用', Scope: 'all_nodes', Filter: '' };
+
+it('collapses one subscription independently and keeps its own node totals and actions', async () => {
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValue(new Msg(true, '', { ...main, Grants: [a, b] }));
+  subscriptions();
+  await screen.findByText('李明');
+  const toggle = row('李明').getByRole('button', { name: '收起「李明」的节点' });
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  click(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(row('李明').queryByRole('table')).toBeNull();
+  expect(row('李明').getByText('3 个节点')).toBeTruthy();
+  expect(row('李明').getByText('2 个可用')).toBeTruthy();
+  expect(row('李明').getByRole('button', { name: '复制链接' })).toBeTruthy();
+  expect(row('张三').getByText('3 个可用')).toBeTruthy();
+  expect(nodeRow('张三', '线路3').getByText('32203')).toBeTruthy();
+  click(row('李明').getByRole('button', { name: '展开「李明」的节点' }));
+  expect(nodeRow('李明', '线路3').getByText('32103')).toBeTruthy();
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it('does not advertise ready nodes in a disabled subscription as available', async () => {
+  vi.spyOn(HttpUtil, 'post').mockResolvedValue(
+    new Msg(true, '', { ...main, Grants: [{ ...a, Enabled: false }, b] }),
+  );
+  subscriptions();
+  await screen.findByText('李明');
+  expect(row('李明').queryByText(/个可用/)).toBeNull();
+  expect(nodeRow('李明', '线路3').getByText('订阅停用')).toBeTruthy();
+  expect(nodeRow('张三', '线路3').getByText('可用')).toBeTruthy();
+  expect(nodeRow('李明', '线路2').getByText(/中国大陆 DNS/)).toBeTruthy();
+});
 
 it('explains shared IP changes without exposing a provider session or restricting assignments', async () => {
   const shared = nodes.map((n) =>
@@ -108,8 +143,8 @@ it('explains shared IP changes without exposing a provider session or restrictin
   );
   subscriptions();
   await screen.findByText(/换 IP 会影响共用该节点的所有人/);
-  expect(row('李明').getByText(/线路3 .*TCP 32103/)).toBeTruthy();
-  expect(row('张三').getByText(/线路3 .*TCP 32203/)).toBeTruthy();
+  expect(nodeRow('李明', '线路3').getByText('32103')).toBeTruthy();
+  expect(nodeRow('张三', '线路3').getByText('32203')).toBeTruthy();
   expect(screen.queryByText(/Test0123/)).toBeNull();
 });
 
@@ -145,7 +180,7 @@ it('creates a subscription before any nodes exist and includes new nodes on refr
   await row('自用').findByText('6 个节点');
   expect(row('自用').getByText(/全部节点.*自动加入/)).toBeTruthy();
   expect(row('自用').getByText(/直连6/)).toBeTruthy();
-  expect(row('自用').getByText(/线路3 · SS/)).toBeTruthy();
+  expect(nodeRow('自用', '线路3').getByText('SS')).toBeTruthy();
   expect(row('自用').queryByText(/仅管理员/)).toBeNull();
   expect(post.mock.calls.map((c) => c[1])).toEqual([
     { Action: 'server' },
@@ -329,7 +364,7 @@ it.each([a, full, main.Grants[2]])(
       expect(row(renamed.Name).getByText('6 个节点')).toBeTruthy();
       expect(row(renamed.Name).getByText(/仅管理员/)).toBeTruthy();
     } else {
-      expect(row(renamed.Name).getByText(/TCP 32101/)).toBeTruthy();
+      expect(nodeRow(renamed.Name, '线路1').getByText('32101')).toBeTruthy();
     }
   },
 );

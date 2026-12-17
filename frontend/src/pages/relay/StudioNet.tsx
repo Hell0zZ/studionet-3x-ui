@@ -15,8 +15,8 @@ import {
   type Ref,
   type RefObject,
 } from 'react';
-import { Alert, Button, Card, Input, Modal, Popconfirm, Select, Space, Typography } from 'antd';
-import { ApiOutlined, ReloadOutlined } from '@ant-design/icons';
+import { Alert, Button, Input, Modal, Popconfirm, Select, Space, Typography } from 'antd';
+import { GlobalOutlined } from '@ant-design/icons';
 import { HttpUtil } from '@/utils';
 import Subscriptions, { type Grant, type GrantFeedback } from './Subscriptions';
 
@@ -216,14 +216,15 @@ export default function StudioNet({
   }
   const nodeStatus = (n: NodeInfo) =>
     n.health === 'offline' && view?.Running ? '正在应用' : health[n.health] || '不可用';
-  const grants = view && (
-    <div className="sn-simple">
+  const address = view && (
+    <>
       {currentEntry && entryDraft === undefined ? (
         <div className="sn-row sn-entry">
+          <GlobalOutlined aria-hidden />
           <Typography.Text type="secondary">
             {view.Entry ? '公网地址' : '已识别服务器公网 IP'}
           </Typography.Text>
-          <span>{currentEntry}</span>
+          <span className="sn-entry-host">{currentEntry}</span>
           <Button
             type="link"
             size="small"
@@ -238,7 +239,7 @@ export default function StudioNet({
           </Button>
         </div>
       ) : (
-        <>
+        <div className="sn-address-editor">
           <div className="sn-row">
             <label htmlFor="sn-host">服务器公网地址</label>
             <Input
@@ -279,8 +280,12 @@ export default function StudioNet({
               </Typography.Text>
             )
           )}
-        </>
+        </div>
       )}
+    </>
+  );
+  const grants = view && (
+    <>
       {view.PreviewOrigin && (
         <Typography.Text type="secondary">
           本地演示 · 公网 IP 和订阅链接均为模拟数据
@@ -295,6 +300,8 @@ export default function StudioNet({
         />
       )}
       <Subscriptions
+        address={address}
+        onRefresh={() => run()}
         grants={view.Grants ?? []}
         serverID={view.Server}
         configured={!!currentEntry}
@@ -314,29 +321,11 @@ export default function StudioNet({
           setView({ ...view, ...changes, Entry: Entry || view.Entry });
         }}
       />
-    </div>
+    </>
   );
   if (draftRef) {
     return (
-      <Card
-        className="sn-subscription"
-        title={
-          <Space>
-            <ApiOutlined aria-hidden />
-            订阅管理
-          </Space>
-        }
-        extra={
-          <Button
-            type="text"
-            loading={busy}
-            icon={<ReloadOutlined aria-hidden />}
-            onClick={() => run()}
-          >
-            刷新
-          </Button>
-        }
-      >
+      <section className="sn-subscription" aria-label="订阅管理">
         {error && !line && (
           <Alert
             type="error"
@@ -345,7 +334,7 @@ export default function StudioNet({
           />
         )}
         {grants ?? (busy ? '正在读取…' : null)}
-      </Card>
+      </section>
     );
   }
   return (

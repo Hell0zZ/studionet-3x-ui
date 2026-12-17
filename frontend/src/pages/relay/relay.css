@@ -278,11 +278,6 @@
   border-radius: 2px;
   box-shadow: 0 0 0 1px rgb(128 128 128 / 24%);
 }
-.sn-row .rl-country-flag {
-  width: 18px;
-  height: 12px;
-  margin-inline-end: 5px;
-}
 @container (max-width: 760px) {
   .rl-table .ant-table-content table {
     display: block;
@@ -340,99 +335,6 @@
   }
   .rl-bar .ant-btn {
     padding-inline: 8px;
-  }
-}
-
-.sn-subscription {
-  max-width: 920px;
-}
-.sn-simple {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
-  padding-top: 6px;
-}
-.sn-simple .sn-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.sn-simple .sn-row .ant-input,
-.sn-simple .sn-row .ant-input-affix-wrapper {
-  min-width: 0;
-  flex: 1;
-}
-.sn-simple .sn-row .ant-tag {
-  margin: 0;
-  max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.sn-entry {
-  flex-wrap: wrap;
-  overflow-wrap: anywhere;
-}
-.sn-grants,
-.sn-grant-editor {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
-  overflow-wrap: anywhere;
-}
-.sn-grant-heading,
-.sn-grant-name,
-.sn-grant-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.sn-grant-heading {
-  justify-content: space-between;
-}
-@container (max-width: 410px) {
-  .sn-grant-actions {
-    gap: 3px;
-  }
-  .sn-grant-actions .ant-btn {
-    padding-inline: 3px;
-    gap: 4px;
-  }
-}
-.sn-grant {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-  padding-block: 12px 4px;
-  border-top: 1px solid var(--rl-border);
-}
-.sn-grant .sn-row {
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.sn-grant-choices {
-  display: grid;
-  max-height: min(36vh, 340px);
-  overflow: auto;
-  border: 1px solid #8884;
-  border-radius: 8px;
-}
-.sn-grant-choices > * {
-  padding: 10px 12px;
-}
-.sn-grant-choices .ant-checkbox-wrapper:has(:checked) {
-  background: #1677ff0d;
-}
-.sn-grant-choices .ant-tag {
-  margin-inline-start: 8px;
-}
-@media (max-width: 560px) {
-  .sn-simple .sn-row {
-    flex-wrap: wrap;
-  }
-  .sn-simple .sn-row > .ant-input,
-  .sn-simple .sn-row > .ant-input-affix-wrapper {
-    flex-basis: 100%;
   }
 }
 

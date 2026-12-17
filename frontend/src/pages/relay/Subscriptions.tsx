@@ -1,16 +1,34 @@
-import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Checkbox, Input, Modal, Popconfirm, Radio, Tag, Typography } from 'antd';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
+  Alert,
+  Button,
+  Checkbox,
+  Input,
+  Modal,
+  Popconfirm,
+  Radio,
+  Tag,
+  Typography,
+  theme,
+} from 'antd';
+import {
+  ApiOutlined,
+  AppstoreOutlined,
+  BranchesOutlined,
   CopyOutlined,
+  DownOutlined,
+  EditOutlined,
+  InfoCircleOutlined,
   PlusOutlined,
+  ReloadOutlined,
   SearchOutlined,
-  UnorderedListOutlined,
 } from '@ant-design/icons';
 import { HttpUtil } from '@/utils';
 import { copyLink } from './CopyLink';
 import { CountryLabel } from './CountrySelect';
 import { countryName } from './countries';
 import type { NodeInfo } from './StudioNet';
+import './subscriptions.css';
 
 export type Grant = {
   CanCopy: boolean;
@@ -32,6 +50,8 @@ type Request =
   | { Action: 'link' | 'rotate' | 'enable' | 'disable' | 'revoke'; ID: string };
 export type GrantFeedback = { type: 'error' | 'success'; title: string };
 type Props = {
+  address: ReactNode;
+  onRefresh: () => void;
   feedback?: GrantFeedback;
   setFeedback: (feedback?: GrantFeedback) => void;
   grants: Grant[];
@@ -103,6 +123,135 @@ function NodeLabel({ node }: { node: NodeInfo }) {
   );
 }
 
+function SubscriptionCard({
+  grant,
+  ids,
+  inventory,
+  status,
+  actions,
+}: {
+  grant: Grant;
+  ids: string[];
+  inventory: Map<string, NodeInfo>;
+  status: Props['status'];
+  actions: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(true);
+  const listId = useId();
+  const available = ids.filter((id) => inventory.get(id)?.health === 'ready').length;
+  const ScopeIcon = includesAll(grant) ? AppstoreOutlined : BranchesOutlined;
+  return (
+    <article aria-label={grant.Name} className="sn-grant" data-enabled={grant.Enabled}>
+      <header className="sn-grant-head">
+        <button
+          className="sn-grant-summary"
+          type="button"
+          aria-label={(expanded ? '收起' : '展开') + '「' + grant.Name + '」的节点'}
+          aria-expanded={expanded}
+          aria-controls={listId}
+          onClick={() => setExpanded(!expanded)}
+        >
+          <span className="sn-grant-icon">
+            <ScopeIcon aria-hidden />
+          </span>
+          <span className="sn-grant-info">
+            <span className="sn-grant-name">
+              <strong>{grant.Name}</strong>
+              <span className="sn-grant-state">{grant.Enabled ? '已启用' : '已停用'}</span>
+              <DownOutlined className="sn-grant-caret" aria-hidden />
+            </span>
+            <span className="sn-grant-meta">
+              <span>{scopeLabel(grant)}</span>
+              <span>{ids.length} 个节点</span>
+              {grant.Enabled && ids.length > 0 && <span>{available} 个可用</span>}
+            </span>
+          </span>
+        </button>
+        <div className="sn-grant-actions">{actions}</div>
+      </header>
+      <div id={listId} hidden={!expanded}>
+        {ids.length ? (
+          <table className="sn-nodes" aria-label={grant.Name + '的节点'}>
+            <thead>
+              <tr>
+                <th scope="col">节点名称</th>
+                <th scope="col">出口地区</th>
+                <th scope="col">入站协议</th>
+                <th scope="col">TCP 端口</th>
+                <th scope="col">节点状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              {ids.map((id) => {
+                const node = inventory.get(id);
+                const port = grant.Ports?.[id];
+                const ready = node?.health === 'ready';
+                const muted = !grant.Enabled || !node || node.health === 'disabled';
+                return (
+                  <tr key={id} data-muted={muted}>
+                    <th scope="row">{node ? node.name : '节点已移除'}</th>
+                    <td className="sn-region">
+                      {!node ? (
+                        '—'
+                      ) : node.type === 'server_direct' ? (
+                        '服务器直连'
+                      ) : (
+                        <CountryLabel code={node.country} />
+                      )}
+                    </td>
+                    <td className="sn-protocol">
+                      {node ? (
+                        <Tag color={node.protocol === 'ss' ? 'purple' : 'blue'}>
+                          {node.protocol === 'ss' ? 'SS' : 'VLESS'}
+                        </Tag>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                    <td className="sn-port">
+                      {port ? (
+                        <>
+                          <span>TCP </span>
+                          {port}
+                        </>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                    <td className="sn-node-state" data-health={node?.health}>
+                      {!node ? '不可用' : !grant.Enabled && ready ? '订阅停用' : status(node)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        ) : (
+          <div className="sn-grant-note">
+            {grant.Scope === 'selected' ? (
+              <Typography.Text type="warning">请编辑并重新分配节点</Typography.Text>
+            ) : (
+              <Typography.Text type="secondary">
+                暂无节点，新增符合范围的节点后会自动加入。
+              </Typography.Text>
+            )}
+          </div>
+        )}
+      </div>
+      {grant.Scope === 'server' && (
+        <div className="sn-grant-note">
+          旧链接包含全部节点，已下载的凭据无法按人收回，请勿外发。
+        </div>
+      )}
+      {grant.Enabled && !grant.CanCopy && (
+        <div className="sn-grant-note">
+          <Typography.Text type="warning">此链接无法读取，请先重置链接。</Typography.Text>
+        </div>
+      )}
+    </article>
+  );
+}
+
 function matchesQuery(node: NodeInfo, term: string) {
   // SS is a suffix of VLESS. A protocol query must match the entire protocol.
   const protocol = node.protocol === 'ss' ? 'ss' : 'vless';
@@ -112,6 +261,8 @@ function matchesQuery(node: NodeInfo, term: string) {
 }
 
 export default function Subscriptions({
+  address,
+  onRefresh,
   serverID,
   configured,
   detectedEntry,
@@ -126,6 +277,7 @@ export default function Subscriptions({
   onChange,
   status,
 }: Props) {
+  const { token } = theme.useToken();
   const [draft, setDraft] = useState<Draft>();
   const [query, setQuery] = useState('');
   const [link, setLink] = useState<Link>();
@@ -270,7 +422,7 @@ export default function Subscriptions({
         okButtonProps={{ danger: true }}
         onConfirm={() => request({ Action: action, ID: grant.ID }, grant.Name)}
       >
-        <Button size="small" type="text" danger={action === 'revoke'} disabled={busy}>
+        <Button type="text" danger={action === 'revoke'} disabled={busy}>
           {label}
         </Button>
       </Popconfirm>
@@ -278,104 +430,100 @@ export default function Subscriptions({
   }
 
   return (
-    <section className="sn-grants" aria-label="订阅列表">
-      <div className="sn-grant-heading">
-        <strong>
-          <UnorderedListOutlined aria-hidden /> 订阅列表 · {grants.length}
-        </strong>
-        <Button
-          type="primary"
-          icon={<PlusOutlined aria-hidden />}
-          disabled={busy || !configured}
-          onClick={() => edit()}
-        >
-          创建订阅
-        </Button>
+    <section
+      className="sn-grants"
+      aria-label="订阅列表"
+      style={
+        {
+          '--sn-surface': token.colorBgContainer,
+          '--sn-warning': token.colorWarningText,
+          '--sn-text': token.colorText,
+        } as React.CSSProperties
+      }
+    >
+      <div className="sn-toolbar">
+        <h2>
+          <ApiOutlined aria-hidden />
+          订阅管理<span>{grants.length}</span>
+        </h2>
+        {address}
+        <div className="sn-toolbar-actions">
+          <Button
+            type="text"
+            className="sn-refresh"
+            aria-label="刷新"
+            loading={busy}
+            icon={<ReloadOutlined aria-hidden />}
+            onClick={onRefresh}
+          >
+            <span className="sn-refresh-label">刷新</span>
+          </Button>
+          <Button
+            type="primary"
+            icon={<PlusOutlined aria-hidden />}
+            disabled={busy || !configured}
+            onClick={() => edit()}
+          >
+            创建订阅
+          </Button>
+        </div>
       </div>
       {configured && !grants.length && (
-        <Typography.Text type="secondary">
-          {!nodes.length
-            ? '可以先创建「全部节点」订阅，之后新增的节点会自动加入。'
-            : '点击「创建订阅」，可订阅全部节点或指定节点。'}
-        </Typography.Text>
+        <div className="sn-empty">
+          <ApiOutlined aria-hidden />
+          <strong>还没有订阅</strong>
+          <Typography.Text type="secondary">
+            {!nodes.length
+              ? '可以先创建「全部节点」订阅，之后新增的节点会自动加入。'
+              : '点击「创建订阅」，可订阅全部节点或指定节点。'}
+          </Typography.Text>
+        </div>
       )}
       {!draft && feedback && <Alert showIcon {...feedback} />}
-      {nodes.some((node) => node.royal_session) && (
-        <Typography.Text type="secondary">
-          订阅用户可在软路由查看 IPRoyal 节点质量和更换 IP。换 IP 会影响共用该节点的所有人。
-        </Typography.Text>
-      )}
-      {grants.map((g) => {
-        const ids = assigned(g, nodes, preview);
-        return (
-          <article key={g.ID} aria-label={g.Name} className="sn-grant">
-            <div className="sn-grant-heading">
-              <div className="sn-grant-name">
-                <strong>{g.Name}</strong>
-                <Tag color={g.Enabled ? 'green' : 'default'}>{g.Enabled ? '已启用' : '已停用'}</Tag>
-                <Tag color={includesAll(g) ? 'blue' : 'default'}>{scopeLabel(g)}</Tag>
-                <Typography.Text type="secondary">{ids.length} 个节点</Typography.Text>
-              </div>
-              <div className="sn-grant-actions">
+      {grants.map((g) => (
+        <SubscriptionCard
+          key={g.ID}
+          grant={g}
+          ids={assigned(g, nodes, preview)}
+          inventory={g.Scope === 'server' ? previewById : byId}
+          status={status}
+          actions={
+            <>
+              <Button
+                className="sn-copy"
+                disabled={busy || !g.Enabled || !g.CanCopy || !url}
+                icon={<CopyOutlined aria-hidden />}
+                onClick={() => request({ Action: 'link', ID: g.ID }, g.Name)}
+              >
+                复制链接
+              </Button>
+              <Button disabled={busy} icon={<EditOutlined aria-hidden />} onClick={() => edit(g)}>
+                编辑
+              </Button>
+              <span className="sn-action-divider" aria-hidden />
+              {g.Enabled ? (
+                confirm(g, 'disable')
+              ) : (
                 <Button
-                  size="small"
-                  disabled={busy || !g.Enabled || !g.CanCopy || !url}
-                  icon={<CopyOutlined aria-hidden />}
-                  onClick={() => request({ Action: 'link', ID: g.ID }, g.Name)}
+                  type="link"
+                  disabled={busy}
+                  onClick={() => request({ Action: 'enable', ID: g.ID }, g.Name)}
                 >
-                  复制链接
+                  启用
                 </Button>
-                <Button size="small" disabled={busy} onClick={() => edit(g)}>
-                  编辑
-                </Button>
-                {g.Enabled ? (
-                  confirm(g, 'disable')
-                ) : (
-                  <Button
-                    size="small"
-                    type="link"
-                    disabled={busy}
-                    onClick={() => request({ Action: 'enable', ID: g.ID }, g.Name)}
-                  >
-                    启用
-                  </Button>
-                )}
-                {confirm(g, 'rotate')}
-                {confirm(g, 'revoke')}
-              </div>
-            </div>
-            <div className="sn-row">
-              {ids.map((id) => {
-                const node = (g.Scope === 'server' ? previewById : byId).get(id);
-                const port = g.Ports?.[id];
-                return (
-                  <Tag key={id} color={g.Enabled && node?.health === 'ready' ? 'blue' : 'default'}>
-                    {node ? <NodeLabel node={node} /> : '节点已移除'}
-                    {port ? ' · TCP ' + port : ''}
-                    {node && node.health !== 'ready' ? ' · ' + status(node) : ''}
-                  </Tag>
-                );
-              })}
-              {!ids.length &&
-                (g.Scope === 'selected' ? (
-                  <Typography.Text type="warning">请编辑并重新分配节点</Typography.Text>
-                ) : (
-                  <Typography.Text type="secondary">
-                    暂无节点，新增符合范围的节点后会自动加入。
-                  </Typography.Text>
-                ))}
-            </div>
-            {g.Scope === 'server' && (
-              <Typography.Text type="secondary">
-                旧链接包含全部节点，已下载的凭据无法按人收回，请勿外发。
-              </Typography.Text>
-            )}
-            {g.Enabled && !g.CanCopy && (
-              <Typography.Text type="warning">此链接无法读取，请先重置链接。</Typography.Text>
-            )}
-          </article>
-        );
-      })}
+              )}
+              {confirm(g, 'rotate')}
+              {confirm(g, 'revoke')}
+            </>
+          }
+        />
+      ))}
+      {nodes.some((node) => node.royal_session) && (
+        <div className="sn-sharing-note">
+          <InfoCircleOutlined aria-hidden />
+          订阅用户可在软路由查看 IPRoyal 节点质量和更换 IP。换 IP 会影响共用该节点的所有人。
+        </div>
+      )}
       {draft && (
         <Modal
           open
