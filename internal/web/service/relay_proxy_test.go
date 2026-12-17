@@ -509,6 +509,32 @@ func TestRelayProxyLifetimeOnly(t *testing.T) {
 	}
 }
 
+func TestRelayProxyLegacyStartSurvivesCountryAndLifetimeEdit(t *testing.T) {
+	setupBulkDB(t)
+	r, n, _ := createRoyalQualityNode(t)
+	p, err := getProfile(studioDB(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := p.Lines[n.ID]
+	checked := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
+	line.RoyalStartedAt = 0
+	line.Observation = Observation{Fingerprint: n.fp, IP: line.LastExit, Checked: checked.Format(time.RFC3339), Millis: 250}
+	if err := saveProfile(studioDB(), 1, p); err != nil {
+		t.Fatal(err)
+	}
+	edit := RelayProxyChange{Node: n.ID, Revision: checkRelayProxy(t, n, r).Revision, RelayRequest: r}
+	edit.Country = "TH"
+	edit.Password = strings.Replace(r.Password, "_lifetime-15m", "_lifetime-30m", 1)
+	if err := edit.Apply(1, nil); err != nil {
+		t.Fatal(err)
+	}
+	got := studioRequest(t, StudioRequest{}).Nodes[0]
+	if got.Checked != "" || got.IP != line.LastExit || got.RoyalExpiresAt != checked.Add(30*time.Minute).UnixMilli()-250 {
+		t.Fatal("lost legacy session start when invalidating the old DNS result")
+	}
+}
+
 func TestRelayProxyLifetimeRejectsStaleMeasurements(t *testing.T) {
 	setupBulkDB(t)
 	r, n, _ := createRoyalQualityNode(t)

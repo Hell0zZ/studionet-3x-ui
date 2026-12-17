@@ -178,6 +178,12 @@ func (s *relayProxyState) edit(tx *gorm.DB, r RelayProxyChange) error {
 	generation := l.Generation
 	n := studioItem{studioRow: studioRow{Kind: "residential", Country: l.Country, DNS: s.profile.policy(l)},
 		key: r.Node, remark: s.in.Remark, InboundID: s.in.Id, RoyalSession: old.providerSession(l)}
+	// Legacy nodes only recorded the session start in their DNS observation.
+	// Keep it before a simultaneous country change clears that observation.
+	trusted := n.RoyalSession != "" && l.Fingerprint == l.probeFingerprint(&s.in, &s.client, s.method, s.outbound, n.DNS)
+	if trusted && l.RoyalStartedAt == 0 && l.LastExit != "" && l.LastExitHash == s.binding.OutboundHash {
+		l.RoyalStartedAt = l.royalStart(l.LastExit, l.LastExitHash)
+	}
 	edit := StudioRequest{Name: r.Label, Country: r.Country, IPType: r.IPType}
 	if err := s.profile.editStudioLine(tx, s.in.UserId, n, edit); err != nil {
 		return err
@@ -207,7 +213,6 @@ func (s *relayProxyState) edit(tx *gorm.DB, r RelayProxyChange) error {
 		// observation that matched the exact pre-edit configuration. A
 		// simultaneous country or policy change already invalidated it.
 		if l.Generation == generation {
-			trusted := l.Fingerprint == l.probeFingerprint(&s.in, &s.client, s.method, s.outbound, n.DNS)
 			l.Generation++
 			if trusted {
 				l.Fingerprint = l.probeFingerprint(&s.in, &s.client, s.method, next, n.DNS)
