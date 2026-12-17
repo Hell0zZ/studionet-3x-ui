@@ -664,7 +664,7 @@
   min-width: 0;
 }
 .rl-edit-meta {
-  grid-template-columns: minmax(0, 1fr) 168px 154px;
+  grid-template-columns: minmax(0, 1fr) 184px 154px;
 }
 .rl-proxy-title {
   display: flex;
@@ -698,7 +698,15 @@
   min-width: 0;
 }
 @media (max-width: 645px) {
-  .rl-edit-meta,
+  .rl-edit-meta {
+    grid-template-columns: minmax(0, 1fr) 138px;
+    gap: 12px;
+  }
+  .rl-edit-meta .rl-country-flag {
+    width: 18px;
+    height: 12px;
+    margin-inline-end: 5px;
+  }
   .rl-proxy-address {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
@@ -710,5 +718,13 @@
   }
   .rl-proxy-accounts {
     grid-template-columns: 100%;
+  }
+}
+@media (max-width: 379px) {
+  .rl-edit-meta {
+    grid-template-columns: 100%;
+  }
+  .rl-proxy-title .ant-select {
+    width: 164px;
   }
 }

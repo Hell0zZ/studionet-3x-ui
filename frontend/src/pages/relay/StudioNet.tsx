@@ -371,6 +371,7 @@ export default function StudioNet({
         open={!!line}
         destroyOnHidden
         width={line?.type === 'residential' ? 660 : 520}
+        style={{ top: 24 }}
         title="编辑节点"
         okText={changingSNI ? '保存并应用域名' : '保存修改'}
         cancelText="取消"

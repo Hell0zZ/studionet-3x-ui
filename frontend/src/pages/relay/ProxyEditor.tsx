@@ -205,7 +205,8 @@ export default function ProxyEditor({
             value={draft.port || ''}
             placeholder="1–65535"
             onChange={(e) => {
-              if (/^\d{0,5}$/.test(e.target.value)) update({ port: Number(e.target.value) });
+              const value = e.target.value.trim();
+              update({ port: /^\d{1,5}$/.test(value) ? Number(value) : 0 });
             }}
           />
         </div>
