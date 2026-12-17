@@ -236,7 +236,7 @@ func prepareStudioGates(cfg *xray.Config) (err error) {
 		if e != nil {
 			return e
 		}
-		g := &studioGate{listener: l, inbound: *in, blocked: line.PausedAt != "" || line.ResolverCountry == "CN", active: map[net.Conn]bool{}}
+		g := &studioGate{listener: l, inbound: *in, disabled: applyingProxyNode == in.StudioID, blocked: line.PausedAt != "" || line.ResolverCountry == "CN", active: map[net.Conn]bool{}}
 		gates[in.StudioID] = g
 	}
 	cfg.InboundConfigs = slices.DeleteFunc(cfg.InboundConfigs, func(in xray.InboundConfig) bool {

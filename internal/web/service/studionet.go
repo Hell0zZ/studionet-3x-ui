@@ -513,6 +513,59 @@ func (v *studioView) previewLegacyServer(db *gorm.DB) error {
 	return nil
 }
 
+// Edit only the display label and line policy. The inbound tag and grant
+// memberships are keyed by the original binding, independent of the label.
+func (p profile) editStudioLine(db *gorm.DB, owner int, n studioItem, r StudioRequest) error {
+	l := p.Lines[n.key]
+	if r.IPType != "" {
+		override, ok := relayIPTypeOverride(r.IPType)
+		if !ok || n.Kind != "residential" {
+			return errStudio
+		}
+		if override == "static" && l.IPTypeOverride != override {
+			// Discard the old report and any pending quality lookup,
+			// without invalidating the independent DNS observation.
+			l.Quality = nil
+			if n.RoyalSession != "" {
+				l.QualityProbeAt = max(l.QualityProbeAt, time.Now().UnixMilli())
+			}
+		}
+		l.IPTypeOverride = override
+	}
+	if r.Name != "" && r.Name != n.remark {
+		if !relayLabel.MatchString(r.Name) {
+			return errStudio
+		}
+		var count int64
+		if db.Model(&model.Inbound{}).Where("user_id = ? AND remark = ?", owner, r.Name).Count(&count).Error != nil {
+			return errStudio
+		}
+		if count != 0 {
+			return errRelayDuplicate
+		}
+		q := db.Model(&model.Inbound{}).Where("id = ? AND user_id = ? AND remark = ?", n.InboundID, owner, n.remark).Update("remark", r.Name)
+		if q.Error != nil || q.RowsAffected != 1 {
+			return errStudio
+		}
+	}
+	if (n.Kind == "residential" && !exitCountry.MatchString(r.Country)) || (n.Kind == "server_direct" && r.Country != "") {
+		return errStudio
+	}
+	if n.Kind == "residential" || r.ClearOverride {
+		l.Override = nil
+	} else if r.Provider != "" {
+		l.Override = &Policy{r.Provider, r.Strict}
+	}
+	l.Country = r.Country
+	if l.Country != n.Country {
+		l.Quality = nil
+	}
+	if l.Country != n.Country || p.policy(l) != n.DNS {
+		l.invalidateProbe()
+	}
+	return nil
+}
+
 func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 	studioLock.Lock()
 	defer studioLock.Unlock()
@@ -582,7 +635,6 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 					return errStudio
 				}
 				found = true
-				l := p.Lines[n.key]
 				if r.Action == "delete" {
 					// Retire listeners only after the whole transaction commits.
 					// A failed deletion must not leave a live relay disabled.
@@ -601,53 +653,9 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 						return err
 					}
 					delete(p.Lines, n.key)
+				} else if err := p.editStudioLine(db, owner, n, r); err != nil {
+					return err
 				}
-				if r.Action == "line" {
-					if r.IPType != "" {
-						override, ok := relayIPTypeOverride(r.IPType)
-						if !ok || n.Kind != "residential" {
-							return errStudio
-						}
-						if override == "static" && l.IPTypeOverride != override {
-							// Discard the old report and any pending quality lookup,
-							// without invalidating the independent DNS observation.
-							l.Quality = nil
-							if n.RoyalSession != "" {
-								l.QualityProbeAt = max(l.QualityProbeAt, time.Now().UnixMilli())
-							}
-						}
-						l.IPTypeOverride = override
-					}
-					if r.Name != "" && r.Name != n.remark {
-						if !relayLabel.MatchString(r.Name) {
-							return errStudio
-						}
-						var count int64
-						if db.Model(&model.Inbound{}).Where("user_id = ? AND remark = ?", owner, r.Name).Count(&count).Error != nil || count != 0 {
-							return errStudio
-						}
-						q := db.Model(&model.Inbound{}).Where("id = ? AND user_id = ? AND remark = ?", n.InboundID, owner, n.remark).Update("remark", r.Name)
-						if q.Error != nil || q.RowsAffected != 1 {
-							return errStudio
-						}
-					}
-					if (n.Kind == "residential" && !exitCountry.MatchString(r.Country)) || (n.Kind == "server_direct" && r.Country != "") {
-						return errStudio
-					}
-					if n.Kind == "residential" || r.ClearOverride {
-						l.Override = nil
-					} else if r.Provider != "" {
-						l.Override = &policy
-					}
-					l.Country = r.Country
-					if l.Country != n.Country {
-						l.Quality = nil
-					}
-					if l.Country != n.Country || p.policy(l) != n.DNS {
-						l.invalidateProbe()
-					}
-				}
-
 			}
 			if !found {
 				return errStudio

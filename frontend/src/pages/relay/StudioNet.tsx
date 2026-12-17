@@ -2,6 +2,7 @@ import { countries } from './countries';
 import type { IPQuality } from './RoyalQuality';
 import CountrySelect from './CountrySelect';
 import { IPTypeSelect } from './IPTypeTag';
+import ProxyEditor, { useProxyEdit } from './ProxyEditor';
 import type { IPChoice, IPType } from './parse';
 import { publicEntry, subscriptionURL, validEntry } from './address';
 import {
@@ -99,6 +100,7 @@ export default function StudioNet({
     return () => window.clearTimeout(timer);
   }, [grantFeedback]);
   const [sni, setSNI] = useState('');
+  const proxy = useProxyEdit();
   const [manualType, setManualType] = useState<IPChoice>();
   const [line, setLine] = useState<EditableNode>(),
     [country, setCountry] = useState(''),
@@ -149,7 +151,7 @@ export default function StudioNet({
       }
       if (res.obj.Entry) onEntry(res.obj.Entry);
       if (Action === 'line') {
-        setLine(undefined);
+        closeEditor();
         await reload?.();
         return;
       }
@@ -170,8 +172,13 @@ export default function StudioNet({
     }
   }
   useImperativeHandle(ref, () => ({ edit }));
+  function closeEditor() {
+    setLine(undefined);
+    void proxy.open();
+  }
   function edit(n: EditableNode) {
     setError('');
+    void proxy.open(n.type === 'residential' ? n.node_id : undefined);
     setLine(n);
     setSNI(n.sni ?? '');
     setManualType(n.ip_type_override);
@@ -181,25 +188,44 @@ export default function StudioNet({
   const changingSNI = !!line?.sni && line.sni !== sni;
   const typeChanged = !!line && manualType !== line.ip_type_override;
   const metadataChanged =
-    !!line && (label.trim() !== line.name || country !== line.country || typeChanged);
-  async function saveSNI() {
-    if (!line || busy || metadataChanged) return;
+    !!line &&
+    (label.trim() !== line.name || country !== line.country || typeChanged || proxy.changed);
+  async function saveNode() {
+    if (!line || busy || proxy.issue || (changingSNI && metadataChanged)) return;
+    if (!changingSNI && !proxy.changed) {
+      return run('line', {
+        ID: line.node_id,
+        Name: label.trim(),
+        Country: country,
+        ...(typeChanged && { IPType: manualType ?? 'auto' }),
+      });
+    }
     setBusy(true);
     setError('');
     try {
       const res = await HttpUtil.post<boolean>(
-        '/panel/api/xray/relay/sni',
-        { node: line.node_id, current: line.sni, next: sni },
+        changingSNI ? '/panel/api/xray/relay/sni' : '/panel/api/xray/relay/proxy',
+        changingSNI
+          ? { node: line.node_id, current: line.sni, next: sni }
+          : {
+              ...proxy.draft,
+              node: line.node_id,
+              label: label.trim(),
+              country,
+              ip_type: manualType ?? 'auto',
+            },
         { silent: true },
       );
       if (!res.success) {
-        setError(res.msg || '未能修改域名，请刷新重试。');
+        setError(
+          res.msg || (changingSNI ? '未能修改域名，请刷新重试。' : '未能修改代理，请刷新重试。'),
+        );
         return;
       }
-      setLine(undefined);
+      closeEditor();
       await reload?.();
     } catch {
-      setError('请刷新列表并核对当前域名。');
+      setError('请刷新列表并核对当前配置。');
     } finally {
       setBusy(false);
     }
@@ -343,13 +369,16 @@ export default function StudioNet({
     <>
       <Modal
         open={!!line}
+        destroyOnHidden
+        width={line?.type === 'residential' ? 660 : 520}
         title="编辑节点"
         okText={changingSNI ? '保存并应用域名' : '保存修改'}
         cancelText="取消"
         okButtonProps={{
           disabled: changingSNI
             ? busy
-            : !label.trim() ||
+            : !!proxy.issue ||
+              !label.trim() ||
               (line?.type === 'residential' && !countries.some((c) => c.value === country)),
         }}
         confirmLoading={busy}
@@ -357,60 +386,65 @@ export default function StudioNet({
         mask={{ closable: !busy }}
         keyboard={!busy}
         closable={!busy}
-        onCancel={() => setLine(undefined)}
-        onOk={() =>
-          changingSNI
-            ? saveSNI()
-            : run('line', {
-                ID: line?.node_id,
-                Name: label.trim(),
-                Country: country,
-                ...(typeChanged && { IPType: manualType ?? 'auto' }),
-              })
-        }
+        onCancel={closeEditor}
+        onOk={saveNode}
       >
         <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
           {error && <Alert type="error" title={error} />}
-          <label htmlFor="sn-node" style={{ display: 'grid', gap: 6 }}>
-            节点名称
-            <Input
-              id="sn-node"
-              disabled={changingSNI}
-              aria-label="节点名称"
-              maxLength={64}
-              placeholder="请输入节点名称"
-              value={label}
-              onChange={(e) => setLabel(e.target.value)}
-            />
-          </label>
-          {line?.type === 'residential' && (
-            <label htmlFor="sn-country" style={{ display: 'grid', gap: 6 }}>
-              出口国家
-              <CountrySelect
-                id="sn-country"
-                disabled={changingSNI}
-                aria-label="出口国家"
-                value={country || undefined}
-                onChange={setCountry}
+          <div className={line?.type === 'residential' ? 'rl-edit-meta' : undefined}>
+            <label htmlFor="sn-node" style={{ display: 'grid', gap: 6 }}>
+              节点名称
+              <Input
+                id="sn-node"
+                disabled={busy || changingSNI}
+                aria-label="节点名称"
+                maxLength={64}
+                placeholder="请输入节点名称"
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
               />
             </label>
+            {line?.type === 'residential' && (
+              <label htmlFor="sn-country" style={{ display: 'grid', gap: 6 }}>
+                出口国家
+                <CountrySelect
+                  id="sn-country"
+                  disabled={busy || changingSNI}
+                  aria-label="出口国家"
+                  value={country || undefined}
+                  onChange={setCountry}
+                />
+              </label>
+            )}
+            {line?.type === 'residential' && (
+              <div style={{ display: 'grid', gap: 6 }}>
+                <label htmlFor="sn-ip-type">出口 IP 类型</label>
+                <IPTypeSelect
+                  id="sn-ip-type"
+                  detected={proxy.changed ? proxy.detected : line.ip_type_detected}
+                  manual={manualType}
+                  onChange={setManualType}
+                  disabled={changingSNI || busy}
+                />
+              </div>
+            )}
+          </div>
+          {typeChanged && !proxy.changed && (
+            <Typography.Text type="secondary">
+              只调整面板功能，不会更换实际出口。选择静态 IP 会关闭会话工具并清除旧质量报告。
+            </Typography.Text>
           )}
           {line?.type === 'residential' && (
-            <div style={{ display: 'grid', gap: 6 }}>
-              <label htmlFor="sn-ip-type">出口 IP 类型</label>
-              <IPTypeSelect
-                id="sn-ip-type"
-                detected={line.ip_type_detected}
-                manual={manualType}
-                onChange={setManualType}
-                disabled={changingSNI || busy}
-              />
-              {typeChanged && (
-                <Typography.Text type="secondary">
-                  只调整面板功能，不会更换实际出口。选择静态 IP 会关闭会话工具并清除旧质量报告。
-                </Typography.Text>
-              )}
-            </div>
+            <ProxyEditor
+              key={line.node_id}
+              edit={proxy}
+              disabled={busy || changingSNI}
+              onImport={(code) => {
+                setManualType(undefined);
+                if (code) setCountry(code);
+              }}
+              retry={() => void proxy.open(line.node_id)}
+            />
           )}
           {line?.sni && (
             <details key={line.node_id}>
@@ -450,6 +484,13 @@ export default function StudioNet({
               title="保存后请重新分享节点链接"
               description="应用时连接可能短暂中断。旧链接需要重新导入，软路由下次同步后生效。节点端口、密钥和出口代理保持不变。"
             />
+          ) : proxy.changed ? (
+            <Alert
+              type="warning"
+              showIcon
+              title="保存后，使用此节点的所有订阅都会切换到新代理，原链接继续有效。"
+              description="请确认出口国家和 IP 类型。应用时 Xray 会重启，其他节点也会短暂断开。"
+            />
           ) : (
             <Typography.Text type="secondary">
               {line?.inbound === 'shadowsocks'
@@ -471,7 +512,7 @@ export default function StudioNet({
                 setBusy={setBusy}
                 setError={setError}
                 onDeleted={async () => {
-                  setLine(undefined);
+                  closeEditor();
                   await reload?.();
                 }}
               />

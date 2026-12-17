@@ -102,7 +102,7 @@ export function RelayContent() {
   const username = Form.useWatch('username', form);
   const password = Form.useWatch('password', form);
   const [manualType, setManualType] = useState<IPChoice>();
-  const detected = proxyIPType({ host, port, username, password });
+  const detected = password ? proxyIPType({ host, port, username }) : undefined;
   const ipType = manualType ?? detected;
   const protocol = Form.useWatch('protocol', form);
   const inbound = Form.useWatch('inbound', form);

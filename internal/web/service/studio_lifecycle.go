@@ -13,7 +13,7 @@ import (
 
 var errManagedRelay = errors.New("此入站由一键中转管理，请在「一键中转 → 节点管理」中编辑或删除")
 var errRelayPending = errors.New("中转正在应用，请稍后刷新")
-var applyingRelayID atomic.Int64 // Creates are serialized by relayMutex.
+var applyingRelayID atomic.Int64 // Creates and upstream edits are serialized by relayMutex.
 
 func relayApplying(id int) bool { return id > 0 && applyingRelayID.Load() == int64(id) }
 

@@ -17,14 +17,12 @@ export function proxyIPType({
   host,
   port,
   username,
-  password,
 }: {
   host?: string;
   port?: number;
   username?: string;
-  password?: string;
 }): IPChoice | undefined {
-  if (!host || !port || !username || !password) return;
+  if (!host || !port || !username) return;
   if (royalGateway(host, port)) return 'dynamic';
   if (host.toLowerCase() === 'static.quanticdata.io') return 'static';
   // A literal gateway or an account ending in a fixed IP is only a hint.

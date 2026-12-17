@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { HttpUtil, Msg } from '@/utils';
-import { RelayPage } from './relay-fixture';
+import { mockRelayEditorGet, RelayPage } from './relay-fixture';
 import { renderWithProviders } from './test-utils';
 
 const typeField = '出口 IP 类型';
@@ -216,11 +216,7 @@ it('saves a node override, reads it back and restores the detected type in the e
     ip_type_detected: 'dynamic',
   };
   const manual = { ...detected, ip_type: 'static', ip_type_override: 'static' };
-  const get = vi
-    .spyOn(HttpUtil, 'get')
-    .mockResolvedValueOnce(new Msg(true, '', [detected]))
-    .mockResolvedValueOnce(new Msg(true, '', [manual]))
-    .mockResolvedValue(new Msg(true, '', [detected]));
+  const get = mockRelayEditorGet([detected]);
   const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', { Nodes: [] }));
   renderWithProviders(<RelayPage path="/relay#nodes" />);
   const edit = async () => {
@@ -232,27 +228,25 @@ it('saves a node override, reads it back and restores the detected type in the e
   await expectSelection('动态 IP', '自动');
   await choose(typeField, '静态 IP');
   await expectSelection('静态 IP', '手动');
+  get.mockResolvedValueOnce(new Msg(true, '', [manual]));
   fireEvent.click(editor.getByText('保存修改'));
-  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  await within(screen.getByRole('table')).findByText('静态 IP');
   expect(post).toHaveBeenCalledWith(
     '/panel/api/xray/studio',
     { ...fields, IPType: 'static' },
     { silent: true },
   );
-  await within(screen.getByRole('table')).findByText('静态 IP');
-
   const reopened = await edit();
   await expectSelection('静态 IP', '手动');
   await choose(typeField, /恢复自动识别/);
   await expectSelection('动态 IP', '自动');
   fireEvent.click(reopened.getByText('保存修改'));
-  await waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+  await within(screen.getByRole('table')).findByText('动态 IP');
   expect(post).toHaveBeenCalledWith(
     '/panel/api/xray/studio',
     { ...fields, IPType: 'auto' },
     { silent: true },
   );
-  await within(screen.getByRole('table')).findByText('动态 IP');
 });
 
 it('keeps the saved override out of a rename-only request', async () => {
@@ -265,7 +259,7 @@ it('keeps the saved override out of a rename-only request', async () => {
     ip_type_detected: 'static',
     ip_type_override: 'dynamic',
   };
-  vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [row]));
+  mockRelayEditorGet([row]);
   const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', { Nodes: [] }));
   renderWithProviders(<RelayPage path="/relay#nodes" />);
   fireEvent.click(await screen.findByRole('button', { name: /^编\s*辑$/ }));

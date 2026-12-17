@@ -245,6 +245,54 @@ func validateStudioTemplate(tx *gorm.DB, raw string) error {
 	return nil
 }
 
+// Replace exactly one owned outbound. Keep unknown template sections and
+// the ordering of outbounds and routing rules intact.
+func replaceStudioOutbound(raw, from string, next json.RawMessage) (string, error) {
+	var cfg map[string]json.RawMessage
+	var outs []json.RawMessage
+	if json.Unmarshal([]byte(UnwrapXrayTemplateConfig(raw)), &cfg) != nil || json.Unmarshal(cfg["outbounds"], &outs) != nil {
+		return "", errStudioRoute
+	}
+	found := false
+	for i, v := range outs {
+		if resourceHash(v) == from {
+			if found {
+				return "", errStudioRoute
+			}
+			outs[i] = next
+			found = true
+		}
+	}
+	if !found {
+		return "", errStudioRoute
+	}
+	var err error
+	if cfg["outbounds"], err = json.Marshal(outs); err != nil {
+		return "", errStudioRoute
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return "", errStudioRoute
+	}
+	return string(data), nil
+}
+
+// The binding and the matching template must advance together, including
+// when restoring a failed runtime apply. Called within a write transaction.
+func saveStudioOutbound(tx *gorm.DB, b model.StudioBinding, hash, old, value string) error {
+	q := tx.Model(&model.StudioBinding{}).
+		Where("inbound = ? AND node = ? AND tag = ? AND email = ? AND outbound_hash = ?", b.Inbound, b.Node, b.Tag, b.Email, b.OutboundHash).
+		Update("outbound_hash", hash)
+	if q.Error != nil || q.RowsAffected != 1 || validateStudioTemplate(tx, value) != nil {
+		return errStudioRoute
+	}
+	q = tx.Model(&model.Setting{}).Where("key = ? AND value = ?", "xrayTemplateConfig", old).Update("value", value)
+	if q.Error != nil || q.RowsAffected != 1 {
+		return errStudioRoute
+	}
+	return nil
+}
+
 func bindStudio(tx *gorm.DB, in model.Inbound, email, raw string, r RelayRequest) error {
 	b := model.StudioBinding{Inbound: in.Id, Tag: in.Tag, Email: email, Node: uuid.NewString()}
 	var cfg struct{ Outbounds []json.RawMessage }

@@ -187,33 +187,10 @@ func (a RoyalAction) RunWithQuality(owner int, probe func(RelayRequest) (string,
 					return errRoyal
 				}
 				before = raw
-				var cfg map[string]json.RawMessage
-				var outs []json.RawMessage
-				if json.Unmarshal([]byte(UnwrapXrayTemplateConfig(raw)), &cfg) != nil || json.Unmarshal(cfg["outbounds"], &outs) != nil {
-					return errRoyal
-				}
-				found := false
-				for i, v := range outs {
-					if resourceHash(v) == from {
-						if found {
-							return errRoyal
-						}
-						outs[i] = next
-						found = true
-					}
-				}
-				if !found {
-					return errRoyal
-				}
-				cfg["outbounds"], err = json.Marshal(outs)
+				after, err = replaceStudioOutbound(raw, from, next)
 				if err != nil {
 					return errRoyal
 				}
-				data, err := json.Marshal(cfg)
-				if err != nil {
-					return errRoyal
-				}
-				after = string(data)
 			} else {
 				from, to = to, from
 			}
@@ -221,15 +198,9 @@ func (a RoyalAction) RunWithQuality(owner int, probe func(RelayRequest) (string,
 			if rollback {
 				old, value = after, before
 			}
-			q := tx.Model(&model.StudioBinding{}).Where("inbound = ? AND node = ? AND outbound_hash = ?", b.Inbound, b.Node, from).Update("outbound_hash", to)
-			if q.Error != nil || q.RowsAffected != 1 || validateStudioTemplate(tx, value) != nil {
-				return errRoyal
-			}
-			q = tx.Model(&model.Setting{}).Where("key = ? AND value = ?", key, old).Update("value", value)
-			if q.Error != nil || q.RowsAffected != 1 {
-				return errRoyal
-			}
-			return nil
+			current := b
+			current.OutboundHash = from
+			return saveStudioOutbound(tx, current, to, old, value)
 		})
 	}
 	if write(false) != nil {

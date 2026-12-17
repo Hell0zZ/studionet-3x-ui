@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { countries } from '@/pages/relay/countries';
-import { RelayPage } from './relay-fixture';
+import { mockRelayEditorGet, RelayPage } from './relay-fixture';
 import { ClipboardManager, HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
 
@@ -684,7 +684,7 @@ it('stops automatic status reads after a bounded wait and allows a manual refres
 });
 
 it('shows the saved flag in the list and editor, searches by Chinese name and saves the new code', async () => {
-  const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [sampleRow]));
+  const get = mockRelayEditorGet([sampleRow]);
   const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(status('ready'));
   renderWithProviders(<RelayPage />);
   fireEvent.click(screen.getByText('节点管理'));
@@ -702,7 +702,9 @@ it('shows the saved flag in the list and editor, searches by Chinese name and sa
   fireEvent.click(option);
   expectFlag(editor.getByText('马来西亚 · MY'), 'MY');
   fireEvent.click(editor.getByText('保存修改'));
-  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(get.mock.calls.filter(([path]) => path === '/panel/api/xray/relay')).toHaveLength(2),
+  );
   expect(post.mock.calls[1][1]).toEqual({
     Action: 'line',
     ID: sampleRow.node_id,
@@ -1095,9 +1097,7 @@ it.each(['', 'Next1234'])(
 );
 
 it('applies a saved node SNI change without submitting any credentials or metadata', async () => {
-  const get = vi
-    .spyOn(HttpUtil, 'get')
-    .mockResolvedValue(new Msg(true, '', [{ ...sampleRow, sni: 'www.intel.com' }]));
+  const get = mockRelayEditorGet([{ ...sampleRow, sni: 'www.intel.com' }]);
   const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(status('ready'));
   renderWithProviders(<RelayPage />);
   fireEvent.click(screen.getByText('节点管理'));

@@ -56,6 +56,8 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g.POST("/update", a.updateSetting)
 	g.POST("/studio", studioAdmin)
 	g.POST("/relay", a.createRelay)
+	g.GET("/relay/:id/proxy", readRelayProxy)
+	g.POST("/relay/proxy", a.changeRelayProxy)
 	g.POST("/relay/sni", a.changeRelaySNI)
 	g.POST("/relay/diagnose", relayDiagnose)
 	g.POST("/relay/iproyal", a.iproyal)
@@ -774,6 +776,41 @@ func relayDiagnose(c *gin.Context) {
 	}
 	result, err := req.Run(c.Request.Context(), user.Id)
 	jsonObj(c, result, err)
+}
+
+func readRelayProxy(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	user := session.GetLoginUser(c)
+	if user == nil {
+		jsonObj(c, nil, errors.New("请登录"))
+		return
+	}
+	info, err := service.ReadRelayProxy(user.Id, c.Param("id"))
+	if err != nil {
+		jsonObj(c, nil, err)
+		return
+	}
+	jsonObj(c, info, nil)
+}
+
+func (a *XraySettingController) changeRelayProxy(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8192)
+	user := session.GetLoginUser(c)
+	var r service.RelayProxyChange
+	if user == nil || c.ShouldBind(&r) != nil || r.Node == "" || r.Revision == "" {
+		jsonObj(c, nil, errors.New("无效请求，请重新打开编辑窗口"))
+		return
+	}
+	if service.StudioBackup() != nil {
+		jsonObj(c, nil, errors.New("备份失败，未修改代理"))
+		return
+	}
+	if err := r.Apply(user.Id, a.relayApply()); err != nil {
+		jsonObj(c, nil, err)
+		return
+	}
+	jsonObj(c, true, nil)
 }
 
 func (a *XraySettingController) changeRelaySNI(c *gin.Context) {
