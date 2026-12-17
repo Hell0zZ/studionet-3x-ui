@@ -121,6 +121,8 @@ type studioRow struct {
 	Health      string         `json:"health"`
 	DNS         Policy         `json:"dns"`
 	Connection  map[string]any `json:"connection,omitempty"`
+
+	Dynamic *StudioDynamicStatus `json:"dynamic_ip,omitempty"`
 }
 type studioItem struct {
 	studioRow
@@ -775,6 +777,7 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 }
 
 type studioFeedOptions struct {
+	includeDynamic  bool
 	includeSS       bool
 	withCredentials bool
 	plan            *accessPlan
@@ -783,6 +786,9 @@ type studioFeedOptions struct {
 // Preview and feed use the same scope and health checks. Only the authenticated feed
 // receives connection parameters. Keep Nodes limited to the current owner's editable rows.
 func studioSubscriptionRows(db *gorm.DB, v studioView, g model.StudioGrant, opts studioFeedOptions) ([]studioRow, error) {
+	// Legacy full feeds also carry other panel accounts' connection rows.
+	// Their upstream settings and quality reports stay with their owner.
+	ownedCount := len(v.Nodes)
 	if g.Scope == "server" {
 		var others []int
 		if e := managedStudioInbounds(db).Distinct("user_id").Where("user_id <> ?", g.Owner).Order("user_id").Pluck("user_id", &others).Error; e != nil {
@@ -807,7 +813,7 @@ func studioSubscriptionRows(db *gorm.DB, v studioView, g model.StudioGrant, opts
 		}
 	}
 	nodes := []studioRow{}
-	for _, n := range v.Nodes {
+	for index, n := range v.Nodes {
 		// Older plugins reject the complete snapshot on encountering an SS
 		// connection. Filter by the actual protocol even when a node is paused.
 		if n.inbound == model.Shadowsocks && opts.includeSS {
@@ -819,6 +825,9 @@ func studioSubscriptionRows(db *gorm.DB, v studioView, g model.StudioGrant, opts
 			continue
 		}
 		n.Observed = n.ResolverCountry
+		if opts.includeDynamic && index < ownedCount {
+			n.Dynamic = studioDynamicStatus(n, g, v.QualityEnabled)
+		}
 		if opts.withCredentials && n.Enabled && n.Health == "ready" {
 			c := n.credentials
 			if g.Scope != "server" {
@@ -837,6 +846,9 @@ func studioSubscriptionRows(db *gorm.DB, v studioView, g model.StudioGrant, opts
 				unavailable := parent == nil && currentXrayProcess() != nil || parent != nil && (parent.disabled || parent.blocked)
 				if err != nil || unavailable || opts.plan == nil || opts.plan.stage(db, a, g.Owner) != nil {
 					n.Health = "offline"
+					if n.Dynamic != nil {
+						n.Dynamic.CanCheck, n.Dynamic.CanRotate = false, false
+					}
 					nodes = append(nodes, n.studioRow)
 					continue
 				}
@@ -859,6 +871,10 @@ func StudioSnapshot(token string, running bool) (any, error) {
 // StudioSnapshotFor only adds SS when a client explicitly advertises it.
 // Token, scope, node health and the 30-minute expiry apply to both profiles.
 func StudioSnapshotFor(token string, running bool, protocols string) (any, error) {
+	return StudioSnapshotWithFeatures(token, running, protocols, "")
+}
+
+func StudioSnapshotWithFeatures(token string, running bool, protocols, features string) (any, error) {
 	includeSS := slices.ContainsFunc(strings.Split(protocols, ","), func(s string) bool { return strings.EqualFold(strings.TrimSpace(s), "ss") })
 	if len(token) != 52 {
 		return nil, ErrStudioAuth
@@ -882,7 +898,7 @@ func StudioSnapshotFor(token string, running bool, protocols string) (any, error
 		if err != nil || !studioHost(v.Entry) {
 			return errStudio
 		}
-		nodes, err := studioSubscriptionRows(db, v, g, studioFeedOptions{includeSS: includeSS, withCredentials: true, plan: &plan})
+		nodes, err := studioSubscriptionRows(db, v, g, studioFeedOptions{includeSS: includeSS, includeDynamic: features == "dynamic-ip-v1", withCredentials: true, plan: &plan})
 		if err != nil {
 			return err
 		}

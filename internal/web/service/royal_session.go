@@ -45,6 +45,9 @@ type RoyalAction struct {
 	Node    string `form:"node"`
 	Current string `form:"current"`
 	Next    string `form:"next"`
+	// Subscription operations revalidate the grant and node in the same
+	// transaction as the write. The administrator flow authenticates separately.
+	authorize func(tx *gorm.DB, applied bool) error
 }
 
 func (a RoyalAction) read(tx *gorm.DB, owner int) (model.StudioBinding, string, RelayRequest, error) {
@@ -81,6 +84,11 @@ func (a RoyalAction) saveExit(owner int, expected model.StudioBinding, ip string
 	studioLock.Lock()
 	defer studioLock.Unlock()
 	return studioDB().Transaction(func(tx *gorm.DB) error {
+		if a.authorize != nil {
+			if err := a.authorize(tx, a.Next != ""); err != nil {
+				return err
+			}
+		}
 		if a.Next != "" {
 			a.Current = a.Next
 		}
@@ -138,8 +146,20 @@ func (a RoyalAction) Run(owner int, probe func(RelayRequest) (string, error), ap
 	}, apply)
 }
 
+func (a RoyalAction) begin(owner int) (model.StudioBinding, string, RelayRequest, error) {
+	db := studioDB()
+	if a.authorize != nil {
+		studioLock.Lock()
+		defer studioLock.Unlock()
+		if err := a.authorize(db, false); err != nil {
+			return model.StudioBinding{}, "", RelayRequest{}, err
+		}
+	}
+	return a.read(db, owner)
+}
+
 func (a RoyalAction) RunWithQuality(owner int, probe func(RelayRequest) (string, *ipquality.Report, error), apply func() error) error {
-	b, _, r, e := a.read(studioDB(), owner)
+	b, _, r, e := a.begin(owner)
 	if e != nil {
 		return e
 	}
@@ -172,16 +192,22 @@ func (a RoyalAction) RunWithQuality(owner int, probe func(RelayRequest) (string,
 	var before, after string
 	next := r.outbound(studioTarget(b))
 	hash := resourceHash(next)
+	var denied error
 	write := func(rollback bool) error {
 		studioLock.Lock()
 		defer studioLock.Unlock()
-		return studioDB().Transaction(func(tx *gorm.DB) error {
+		err := studioDB().Transaction(func(tx *gorm.DB) error {
 			var locked model.Setting
 			if tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&locked, "key = ?", key).Error != nil {
 				return errRoyal
 			}
 			from, to := b.OutboundHash, hash
 			if !rollback {
+				if a.authorize != nil {
+					if denied = a.authorize(tx, false); denied != nil {
+						return denied
+					}
+				}
 				current, raw, _, err := a.read(tx, owner)
 				if err != nil || current != b || raw != locked.Value {
 					return errRoyal
@@ -202,15 +228,39 @@ func (a RoyalAction) RunWithQuality(owner int, probe func(RelayRequest) (string,
 			current.OutboundHash = from
 			return saveStudioOutbound(tx, current, to, old, value)
 		})
+		if err == nil && !rollback && a.authorize != nil {
+			// Close this node's existing sessions before switching upstream.
+			// A failed application cannot fall back through the old route.
+			applyingRelayID.Store(int64(b.Inbound))
+			applyingProxyNode = b.Node
+			setStudioNodeDisabledLocked(b.Node, true)
+		}
+		return err
 	}
 	if write(false) != nil {
+		if denied != nil {
+			return denied
+		}
 		return errRoyal
+	}
+	applied := false
+	if a.authorize != nil {
+		defer func() {
+			studioLock.Lock()
+			defer studioLock.Unlock()
+			applyingRelayID.Store(0)
+			applyingProxyNode = ""
+			if applied && studioGateMatchesLocked(b) {
+				setStudioNodeDisabledLocked(b.Node, false)
+			}
+		}()
 	}
 	InvalidateSettingKey(key)
 	if apply() == nil {
 		updated := b
 		updated.OutboundHash = hash
 		if e = a.saveExit(owner, updated, ip, started, report); e == nil {
+			applied = true
 			return nil
 		}
 	}
@@ -220,6 +270,10 @@ func (a RoyalAction) RunWithQuality(owner int, probe func(RelayRequest) (string,
 	InvalidateSettingKey(key)
 	if apply() != nil {
 		return errors.New("已还原配置，请检查 Xray 状态")
+	}
+	applied = true
+	if errors.Is(e, ErrStudioAuth) || errors.Is(e, ErrDynamicForbidden) || errors.Is(e, ErrDynamicStale) {
+		return e
 	}
 	return errors.New("应用失败，已恢复原会话")
 }

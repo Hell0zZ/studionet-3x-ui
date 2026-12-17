@@ -300,6 +300,11 @@ export default function Subscriptions({
         </Typography.Text>
       )}
       {!draft && feedback && <Alert showIcon {...feedback} />}
+      {nodes.some((node) => node.royal_session) && (
+        <Typography.Text type="secondary">
+          订阅用户可在软路由查看 IPRoyal 节点质量和更换 IP。换 IP 会影响共用该节点的所有人。
+        </Typography.Text>
+      )}
       {grants.map((g) => {
         const ids = assigned(g, nodes, preview);
         return (

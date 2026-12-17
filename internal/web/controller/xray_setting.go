@@ -737,8 +737,9 @@ func StudioFeed(c *gin.Context) {
 		c.JSON(401, gin.H{"error": "unauthorized"})
 		return
 	}
-	c.Writer.Header().Add("Vary", "X-StudioNet-Protocols")
-	result, e := service.StudioSnapshotFor(token, new(service.XrayService).IsXrayRunning(), c.GetHeader("X-StudioNet-Protocols"))
+	c.Writer.Header().Add("Vary", "X-StudioNet-Protocols, X-StudioNet-Features")
+	features := strings.Join(c.Request.Header.Values("X-StudioNet-Features"), ",")
+	result, e := service.StudioSnapshotWithFeatures(token, new(service.XrayService).IsXrayRunning(), c.GetHeader("X-StudioNet-Protocols"), features)
 	if errors.Is(e, service.ErrStudioAuth) {
 		c.JSON(401, gin.H{"error": "unauthorized"})
 		return

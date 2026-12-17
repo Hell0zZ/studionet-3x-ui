@@ -3163,7 +3163,44 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/xray/studio',
         summary:
-          'Manage StudioNet policies, line verification and read-only grants. HTTP and HTTPS are supported.',
+          'Manage StudioNet policies, diagnostics and subscription grants. Anyone with a valid subscription link can manage eligible dynamic IPs on its assigned nodes.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/xray/relay/sni',
+        summary: 'Update the REALITY server name for an owned VLESS relay.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/xray/relay/diagnose',
+        summary: 'Run a manual DNS or latency check through the assigned relay.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/xray/relay/iproyal',
+        summary: 'Measure an IPRoyal session before saving a relay.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/xray/relay/iproyal/session',
+        summary: 'Measure the current IP or apply a tested replacement session to an owned relay.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/xray/relay/iproyal/quality',
+        summary: 'Read or update the IP quality lookup preference for the current panel account.',
+      },
+      {
+        method: 'GET',
+        path: '/studionet/v1/nodes',
+        summary:
+          'Fetch a 30-minute subscription snapshot with the subscription Bearer token. Send X-StudioNet-Features with value dynamic-ip-v1 to include dynamic IP controls and quality summaries.',
+      },
+      {
+        method: 'POST',
+        path: '/studionet/v1/nodes/ip',
+        summary:
+          'Use the subscription Bearer token and send server_id, node_id and action as JSON. Use status to read the latest assessment. Supply its version for check or rotate. Confirm rotation with the user first because all subscribers sharing this node will switch IP together.',
       },
       {
         method: 'GET',

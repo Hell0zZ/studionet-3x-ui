@@ -99,6 +99,20 @@ it('creates overlapping subscriptions from a single list and preserves unsaved s
 
 const full = { ...a, Name: '自用', Scope: 'all_nodes', Filter: '' };
 
+it('explains shared IP changes without exposing a provider session or restricting assignments', async () => {
+  const shared = nodes.map((n) =>
+    n.node_id === 'node-3' ? { ...n, royal_session: 'Test0123' } : n,
+  );
+  vi.spyOn(HttpUtil, 'post').mockResolvedValue(
+    new Msg(true, '', { ...main, Nodes: shared, Grants: [a, b] }),
+  );
+  subscriptions();
+  await screen.findByText(/换 IP 会影响共用该节点的所有人/);
+  expect(row('李明').getByText(/线路3 .*TCP 32103/)).toBeTruthy();
+  expect(row('张三').getByText(/线路3 .*TCP 32203/)).toBeTruthy();
+  expect(screen.queryByText(/Test0123/)).toBeNull();
+});
+
 it('creates a subscription before any nodes exist and includes new nodes on refresh', async () => {
   const empty = { ...main, Nodes: [], Grants: [], PreviewNodes: [] };
   const direct = { ...nodes[0], name: '直连6', node_id: 'node-6', type: 'server_direct' };
