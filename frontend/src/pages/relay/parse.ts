@@ -12,6 +12,11 @@ export function royalSession(password: string) {
   return /_session-([A-Za-z0-9]{8})(?=_|$)/.exec(password)?.[1];
 }
 
+export function royalLifetime(password: string) {
+  if (password.split('_lifetime-').length !== 2) return;
+  return /_lifetime-([1-9]|[1-5][0-9])m(?=_|$)/.exec(password)?.[1];
+}
+
 // Local suggestion only. The server applies the same rules to saved outbounds.
 export function proxyIPType({
   host,

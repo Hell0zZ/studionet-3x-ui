@@ -24,6 +24,44 @@ func (r RelayRequest) royalMinutes() int {
 	return minutes
 }
 
+// Compare every connection field, including all password bytes except a
+// single recognized lifetime option. Missing, added and removed options
+// are supported without treating malformed or duplicate options as valid.
+func (r RelayRequest) onlyRoyalLifetimeChanged(next RelayRequest) bool {
+	if r.Protocol != next.Protocol || r.Host != next.Host || r.Port != next.Port ||
+		r.Username != next.Username || r.Password == next.Password {
+		return false
+	}
+	withoutLifetime := func(req RelayRequest) string {
+		if req.royalMinutes() == 0 {
+			return req.Password
+		}
+		return royalLifetime.ReplaceAllString(req.Password, "$2")
+	}
+	return withoutLifetime(r) == withoutLifetime(next)
+}
+
+func (l *StudioLine) updateRoyalLifetime(oldHash, hash string, minutes int) {
+	now := time.Now()
+	l.QualityProbeAt = max(l.QualityProbeAt, now.UnixMilli())
+	q := l.Quality
+	l.Quality = nil
+	if l.LastExitHash != oldHash || l.LastExit == "" {
+		l.LastExit, l.LastExitHash, l.RoyalStartedAt = "", "", 0
+		return
+	}
+	l.LastExitHash = hash
+	start := l.royalStart(l.LastExit, hash)
+	if minutes == 0 || start <= 0 || q == nil || q.IP != l.LastExit || q.ExpectedCountry != l.Country ||
+		q.Unavailable || !q.ExpiresAt.After(now) || q.CheckedAt.IsZero() || !q.ExpiresAt.After(q.CheckedAt) {
+		return
+	}
+	// A failed runtime reload must restore the unmodified report.
+	report := *q
+	report.Until(start + int64(minutes)*time.Minute.Milliseconds())
+	l.Quality = &report
+}
+
 // The proxy does not report the lease start. Keep our first observation
 // for this upstream and IP, independently of subsequent DNS checks.
 func (l *StudioLine) royalStart(ip, hash string) int64 {

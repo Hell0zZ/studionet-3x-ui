@@ -685,7 +685,23 @@
   grid-template-columns: 122px minmax(0, 1fr) 108px;
 }
 .rl-proxy-accounts {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: 100%;
+}
+.rl-password-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.rl-password-label .ant-typography {
+  font-size: 12px;
+}
+.rl-password-label button {
+  margin-inline-start: auto;
+}
+.rl-proxy-accounts textarea.ant-input {
+  font-family: ui-monospace, monospace;
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 .rl-proxy-address > div,
 .rl-proxy-accounts > div {
@@ -715,9 +731,6 @@
   .rl-proxy-address > :nth-child(2) {
     grid-column: 1 / -1;
     grid-row: 1;
-  }
-  .rl-proxy-accounts {
-    grid-template-columns: 100%;
   }
 }
 @media (max-width: 379px) {

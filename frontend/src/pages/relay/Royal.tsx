@@ -5,7 +5,7 @@ import { HttpUtil } from '@/utils';
 import { RoyalQuality, lookupURL, type RoyalInfo } from './RoyalQuality';
 import { useRoyalClock, clockOffset } from './useRoyalClock';
 import QualitySwitch, { type QualitySetting } from './QualitySwitch';
-import { royalGateway, royalSession } from './parse';
+import { royalGateway, royalLifetime, royalSession } from './parse';
 
 type Info = RoyalInfo & Record<string, unknown>;
 const fields: Record<string, string> = {
@@ -141,10 +141,7 @@ export default function Royal({
   )
     setResult({ input, info: { ip: result.info.ip, quality_enabled: false } });
   if (!royalGateway(host, port) || !session) return null;
-  const lifetime =
-    password.split('_lifetime-').length === 2
-      ? /_lifetime-([1-9]|[1-5][0-9])m(?=_|$)/.exec(password)?.[1]
-      : undefined;
+  const lifetime = royalLifetime(password);
   const { info, error, suggestion, serverOffset = 0 } = result ?? {};
   async function check(change: boolean) {
     if (pending) return;

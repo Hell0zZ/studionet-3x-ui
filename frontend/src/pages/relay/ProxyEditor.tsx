@@ -1,9 +1,15 @@
-import { CopyOutlined, LockOutlined, UserOutlined } from '@ant-design/icons';
-import { Alert, Button, Input, Select, Typography } from 'antd';
+import {
+  ClockCircleOutlined,
+  CopyOutlined,
+  EyeInvisibleOutlined,
+  EyeOutlined,
+  UserOutlined,
+} from '@ant-design/icons';
+import { Alert, Button, Checkbox, Input, Select, Typography } from 'antd';
 import { useRef, useState } from 'react';
 import { HttpUtil } from '@/utils';
 import { countries } from './countries';
-import { parseProxy, proxyIPType, royalGateway, royalSession } from './parse';
+import { parseProxy, proxyIPType, royalGateway, royalLifetime, royalSession } from './parse';
 
 type ProxyInfo = {
   revision: string;
@@ -12,13 +18,14 @@ type ProxyInfo = {
   host: string;
   port: number;
   username: string;
+  password: string;
 };
-type Draft = ProxyInfo & { password: string };
 
 export function useProxyEdit() {
   const request = useRef(0);
   const [original, setOriginal] = useState<ProxyInfo>();
-  const [draft, setDraft] = useState<Draft>();
+  const [draft, setDraft] = useState<ProxyInfo>();
+  const [confirmed, setConfirmed] = useState(false);
   const [error, setError] = useState('');
   const [importError, setImportError] = useState('');
 
@@ -26,6 +33,7 @@ export function useProxyEdit() {
     const seq = ++request.current;
     setOriginal(undefined);
     setDraft(undefined);
+    setConfirmed(false);
     setError('');
     setImportError('');
     if (!node) return;
@@ -36,9 +44,9 @@ export function useProxyEdit() {
         { silent: true },
       );
       if (seq !== request.current) return;
-      if (res.success && res.obj?.revision) {
+      if (res.success && res.obj?.revision && res.obj.password) {
         setOriginal(res.obj);
-        setDraft({ ...res.obj, password: '' });
+        setDraft(res.obj);
         return;
       }
     } catch {
@@ -57,13 +65,15 @@ export function useProxyEdit() {
     (moved ||
       draft.username !== original?.username ||
       draft.provider !== original?.provider ||
-      !!draft.password);
+      draft.password !== original?.password);
+  const reuse = moved && draft.password === original?.password;
   let issue = '';
   if (draft && changed) {
     if (!draft.host || /[\s/@?#]/.test(draft.host)) issue = '请填写代理主机的 IP 地址或域名。';
     else if (!draft.port || draft.port > 65535) issue = '请输入 1–65535 之间的端口。';
     else if (!draft.username || draft.username.includes(':')) issue = '请填写有效的代理用户名。';
-    else if (moved && !draft.password) issue = '更改主机、端口或协议后，请重新填写密码。';
+    else if (!draft.password.trim()) issue = '请填写代理密码。';
+    else if (/[\p{Cc}\u2028\u2029]/u.test(draft.password)) issue = '代理密码不能含换行或控制字符。';
     else if (
       draft.provider === 'iproyal' &&
       (!royalGateway(draft.host, draft.port) ||
@@ -78,7 +88,10 @@ export function useProxyEdit() {
     open,
     error,
     changed,
-    moved,
+    reuse,
+    confirmed,
+    setConfirmed,
+    canSave: !importError && !issue && (!reuse || confirmed),
     issue: importError || issue,
     setImportError,
     detected: draft && proxyIPType(draft),
@@ -88,16 +101,18 @@ export function useProxyEdit() {
 export default function ProxyEditor({
   edit,
   disabled,
+  fixed,
   onImport,
   retry,
 }: {
   edit: ReturnType<typeof useProxyEdit>;
   disabled: boolean;
+  fixed: boolean;
   onImport: (country?: string) => void;
   retry: () => void;
 }) {
-  const [visible, setVisible] = useState(false);
-  const { draft, setDraft, moved, issue, error, setImportError } = edit;
+  const [visible, setVisible] = useState(true);
+  const { draft, setDraft, issue, error, setImportError } = edit;
   if (error)
     return (
       <Alert
@@ -111,15 +126,15 @@ export default function ProxyEditor({
       />
     );
   if (!draft) return <Typography.Text type="secondary">正在读取代理信息…</Typography.Text>;
-  const update = (fields: Partial<Draft>) => {
+  const update = (fields: Partial<ProxyInfo>) => {
     setImportError('');
+    edit.setConfirmed(false);
     setDraft({ ...draft, ...fields });
   };
   function fill(raw: string) {
     if (!draft || !raw) return;
     const proxy = parseProxy(raw, setImportError);
     if (!proxy) return;
-    setVisible(false);
     const royal = royalGateway(proxy.host, proxy.port);
     const provider = !royal && draft.provider === 'iproyal' ? '' : draft.provider;
     const protocol =
@@ -136,6 +151,26 @@ export default function ProxyEditor({
     onImport(countries.find((c) => c.value === code)?.value);
   }
 
+  const timed =
+    !fixed &&
+    draft.provider !== 'generic' &&
+    royalGateway(draft.host, draft.port) &&
+    royalSession(draft.password);
+  const lifetime = timed && royalLifetime(draft.password);
+  const passwordProps = {
+    id: 'sn-proxy-password',
+    'aria-label': '密码',
+    disabled,
+    autoComplete: 'off',
+    autoCapitalize: 'none',
+    autoCorrect: 'off',
+    spellCheck: false,
+    value: draft.password,
+    maxLength: 255,
+    placeholder: '请输入代理密码',
+    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+      update({ password: e.target.value }),
+  };
   return (
     <div className="rl-proxy-edit">
       <div className="rl-proxy-title">
@@ -226,21 +261,47 @@ export default function ProxyEditor({
           />
         </div>
         <div>
-          <label htmlFor="sn-proxy-password">密码</label>
-          <Input.Password
-            id="sn-proxy-password"
-            aria-label="密码"
-            disabled={disabled}
-            prefix={<LockOutlined aria-hidden />}
-            autoComplete="new-password"
-            visibilityToggle={{ visible, onVisibleChange: setVisible }}
-            value={draft.password}
-            maxLength={255}
-            placeholder={moved ? '请填写新代理密码' : '留空保留原密码'}
-            onChange={(e) => update({ password: e.target.value })}
-          />
+          <div className="rl-password-label">
+            <label htmlFor="sn-proxy-password">密码</label>
+            {lifetime && (
+              <Typography.Text type="secondary">
+                <ClockCircleOutlined aria-hidden /> 设定时长 {lifetime} 分钟
+              </Typography.Text>
+            )}
+            <Button
+              type="text"
+              size="small"
+              aria-label={visible ? '隐藏密码' : '显示密码'}
+              title={visible ? '隐藏密码' : '显示密码'}
+              onClick={() => setVisible(!visible)}
+              icon={visible ? <EyeInvisibleOutlined aria-hidden /> : <EyeOutlined aria-hidden />}
+            />
+          </div>
+          {visible ? (
+            <Input.TextArea
+              {...passwordProps}
+              translate="no"
+              autoSize={{ minRows: 1, maxRows: 10 }}
+            />
+          ) : (
+            <Input type="password" {...passwordProps} autoComplete="new-password" />
+          )}
+          {timed && !lifetime && draft.password.includes('_lifetime-') && (
+            <Typography.Text type="warning">
+              未识别会话时长。倒计时支持 1–59 分钟，例如 _lifetime-30m。
+            </Typography.Text>
+          )}
         </div>
       </div>
+      {edit.reuse && (
+        <Checkbox
+          disabled={disabled}
+          checked={edit.confirmed}
+          onChange={(e) => edit.setConfirmed(e.target.checked)}
+        >
+          确认将当前密码用于新代理
+        </Checkbox>
+      )}
       {issue && (
         <Typography.Text type="danger" role="alert">
           {issue}

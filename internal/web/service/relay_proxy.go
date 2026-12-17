@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -22,6 +23,7 @@ type RelayProxyInfo struct {
 	Host     string `json:"host"`
 	Port     int    `json:"port"`
 	Username string `json:"username"`
+	Password string `json:"password"`
 	Provider string `json:"provider"`
 	Revision string `json:"revision"`
 }
@@ -34,13 +36,16 @@ type RelayProxyChange struct {
 
 var errProxyChange = errors.New("节点配置已变化或不可编辑，请刷新后重试")
 var errProxyParams = errors.New("请检查标签、出口国家、代理协议、地址和凭据")
-var errProxyPassword = errors.New("更改代理协议、地址或端口时，请重新输入代理密码")
+var errProxyPassword = errors.New("请输入代理密码")
 var proxyRevisionKey = []byte(rand.Text() + rand.Text())
 var applyingProxyNode string // studioLock protects this through Xray restarts.
 
 type relayProxyState struct {
 	binding  model.StudioBinding
 	in       model.Inbound
+	client   model.Client
+	method   string
+	outbound json.RawMessage
 	profile  profile
 	upstream RelayRequest
 	raw      string
@@ -67,8 +72,9 @@ func (s *relayProxyState) read(tx *gorm.DB, owner int, node string) error {
 		json.Unmarshal([]byte(UnwrapXrayTemplateConfig(setting.Value)), &cfg) != nil {
 		return errProxyChange
 	}
-	var clients struct{ Clients []struct{ Email string } }
-	if _, err := studioCredentials(*in); err != nil || json.Unmarshal([]byte(in.Settings), &clients) != nil ||
+	var clients struct{ Clients []model.Client }
+	creds, err := studioCredentials(*in)
+	if err != nil || json.Unmarshal([]byte(in.Settings), &clients) != nil ||
 		len(clients.Clients) != 1 || b.Email == "" || clients.Clients[0].Email != b.Email {
 		return errProxyChange
 	}
@@ -77,6 +83,8 @@ func (s *relayProxyState) read(tx *gorm.DB, owner int, node string) error {
 		return errProxyChange
 	}
 	s.raw = setting.Value
+	s.client, s.method = clients.Clients[0], creds.Method
+	s.outbound = routes.outbounds[studioTarget(*b)]
 	s.upstream = routes.relayRequest(studioTarget(*b))
 	s.profile, err = getProfile(tx, owner)
 	l := s.profile.Lines[node]
@@ -98,7 +106,7 @@ func ReadRelayProxy(owner int, node string) (RelayProxyInfo, error) {
 	}
 	r := s.upstream
 	return RelayProxyInfo{Protocol: r.Protocol, Host: r.Host, Port: r.Port, Username: r.Username,
-		Provider: s.profile.Lines[node].RelayProvider, Revision: s.revision()}, nil
+		Password: r.Password, Provider: s.profile.Lines[node].RelayProvider, Revision: s.revision()}, nil
 }
 
 // Only legacy country subscriptions change membership when a label and upstream
@@ -159,11 +167,8 @@ type relayProxyBackup struct {
 
 func (s *relayProxyState) edit(tx *gorm.DB, r RelayProxyChange) error {
 	old := s.upstream
-	if r.Password == "" {
-		if r.Protocol != old.Protocol || r.Host != old.Host || r.Port != old.Port {
-			return errProxyPassword
-		}
-		r.Password = old.Password
+	if strings.TrimSpace(r.Password) == "" {
+		return errProxyPassword
 	}
 	if !r.valid() {
 		return errProxyParams
@@ -195,7 +200,24 @@ func (s *relayProxyState) edit(tx *gorm.DB, r RelayProxyChange) error {
 	if err != nil || saveStudioOutbound(tx, s.binding, hash, s.raw, raw) != nil {
 		return errProxyChange
 	}
+	oldHash := s.binding.OutboundHash
 	s.binding.OutboundHash, s.raw = hash, raw
+	if n.RoyalSession != "" && r.providerSession(l) == n.RoyalSession && old.onlyRoyalLifetimeChanged(r.RelayRequest) {
+		// A lifetime edit does not start a new session. Only carry a DNS
+		// observation that matched the exact pre-edit configuration. A
+		// simultaneous country or policy change already invalidated it.
+		if l.Generation == generation {
+			trusted := l.Fingerprint == l.probeFingerprint(&s.in, &s.client, s.method, s.outbound, n.DNS)
+			l.Generation++
+			if trusted {
+				l.Fingerprint = l.probeFingerprint(&s.in, &s.client, s.method, next, n.DNS)
+			} else {
+				l.Observation = Observation{}
+			}
+		}
+		l.updateRoyalLifetime(oldHash, hash, r.royalMinutes())
+		return nil
+	}
 	// StudioSweep measures a changed configuration once. The old
 	// observation cannot clear a DNS suspension or renew its lease.
 	if l.Generation == generation {

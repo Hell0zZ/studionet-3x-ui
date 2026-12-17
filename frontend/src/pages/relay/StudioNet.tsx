@@ -191,7 +191,7 @@ export default function StudioNet({
     !!line &&
     (label.trim() !== line.name || country !== line.country || typeChanged || proxy.changed);
   async function saveNode() {
-    if (!line || busy || proxy.issue || (changingSNI && metadataChanged)) return;
+    if (!line || busy || !proxy.canSave || (changingSNI && metadataChanged)) return;
     if (!changingSNI && !proxy.changed) {
       return run('line', {
         ID: line.node_id,
@@ -378,7 +378,7 @@ export default function StudioNet({
         okButtonProps={{
           disabled: changingSNI
             ? busy
-            : !!proxy.issue ||
+            : !proxy.canSave ||
               !label.trim() ||
               (line?.type === 'residential' && !countries.some((c) => c.value === country)),
         }}
@@ -440,6 +440,7 @@ export default function StudioNet({
               key={line.node_id}
               edit={proxy}
               disabled={busy || changingSNI}
+              fixed={manualType === 'static'}
               onImport={(code) => {
                 setManualType(undefined);
                 if (code) setCountry(code);
@@ -489,7 +490,7 @@ export default function StudioNet({
             <Alert
               type="warning"
               showIcon
-              title="保存后，使用此节点的所有订阅都会切换到新代理，原链接继续有效。"
+              title="修改对所有使用此节点的订阅生效，原链接继续有效。"
               description="请确认出口国家和 IP 类型。应用时 Xray 会重启，其他节点也会短暂断开。"
             />
           ) : (

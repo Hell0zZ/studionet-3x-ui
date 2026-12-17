@@ -6,6 +6,8 @@ import { mockRelayEditorGet, RelayPage, savedProxy } from './relay-fixture';
 import { renderWithProviders } from './test-utils';
 
 const endpoint = '/panel/api/xray/relay';
+const studio = '/panel/api/xray/studio';
+const confirmReuse = '确认将当前密码用于新代理';
 const node = {
   id: 7,
   node_id: 'relay/A',
@@ -20,12 +22,12 @@ const node = {
 
 afterEach(() => vi.restoreAllMocks());
 
-async function renderNodes(rows: object[] = [node]) {
+async function renderNodes(rows: object[] = [node], status: object = { Nodes: [] }) {
   const get = mockRelayEditorGet(rows);
   const post = vi
     .spyOn(HttpUtil, 'post')
     .mockImplementation(
-      async (path) => new Msg(true, '', path === endpoint + '/proxy' ? true : { Nodes: [] }),
+      async (path) => new Msg(true, '', path === endpoint + '/proxy' ? true : status),
     );
   // jsdom does not finish CSS animations, so let the modal unmount on close.
   renderWithProviders(
@@ -47,18 +49,28 @@ function change(field: string, value: string) {
   fireEvent.change(within(screen.getByRole('dialog')).getByLabelText(field), { target: { value } });
 }
 
-it('loads only the selected upstream on edit and keeps the saved password for a username change', async () => {
+it('shows the selected password on edit and keeps it through visibility and username changes', async () => {
   const { get, post } = await renderNodes();
   expect(get.mock.calls.map(([path]) => path)).toEqual([endpoint]);
+  expect(screen.queryByDisplayValue(savedProxy.password)).toBeNull();
   const editor = await edit();
   await editor.findByDisplayValue(savedProxy.host);
   expect(get.mock.calls.map(([path]) => path)).toEqual([endpoint, endpoint + '/relay%2FA/proxy']);
   expect(editor.getByLabelText<HTMLInputElement>('端口').value).toBe('1080');
   expect(editor.getByLabelText<HTMLInputElement>('用户名').value).toBe(savedProxy.username);
-  const password = editor.getByLabelText<HTMLInputElement>('密码');
-  expect(password.type).toBe('password');
-  expect(password.value).toBe('');
+  const password = editor.getByLabelText<HTMLTextAreaElement>('密码');
+  expect(password).toBeInstanceOf(HTMLTextAreaElement);
+  expect(password.value).toBe(savedProxy.password);
+  fireEvent.click(editor.getByRole('button', { name: '隐藏密码' }));
+  const hidden = editor.getByLabelText<HTMLInputElement>('密码');
+  expect(hidden.type).toBe('password');
+  expect(hidden.value).toBe(savedProxy.password);
+  fireEvent.click(editor.getByRole('button', { name: '显示密码' }));
+  expect(editor.getByRole<HTMLTextAreaElement>('textbox', { name: '密码' }).value).toBe(
+    savedProxy.password,
+  );
   change('用户名', 'updated');
+  expect(editor.queryByRole('checkbox', { name: confirmReuse })).toBeNull();
   expect(editor.getByText('动态 IP')).toBeTruthy();
   fireEvent.click(editor.getByText('保存修改'));
   await waitFor(() =>
@@ -68,7 +80,6 @@ it('loads only the selected upstream on edit and keeps the saved password for a 
         ...savedProxy,
         node: node.node_id,
         username: 'updated',
-        password: '',
         label: node.label,
         country: node.country,
         ip_type: 'auto',
@@ -76,6 +87,30 @@ it('loads only the selected upstream on edit and keeps the saved password for a 
       expect.objectContaining({ silent: true }),
     ),
   );
+  await waitFor(() => expect(screen.queryByDisplayValue(savedProxy.password)).toBeNull());
+});
+
+it('rejects a cleared password and omits credentials when only the label changes', async () => {
+  const { post } = await renderNodes();
+  const editor = await edit();
+  await editor.findByDisplayValue(savedProxy.password);
+  const save = editor.getByRole<HTMLButtonElement>('button', { name: '保存修改' });
+  change('密码', '');
+  expect(save.disabled).toBe(true);
+  change('节点名称', '新名称');
+  expect(save.disabled).toBe(true);
+  fireEvent.click(save);
+  expect(post).toHaveBeenCalledTimes(1);
+  change('密码', savedProxy.password);
+  fireEvent.click(save);
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      studio,
+      { Action: 'line', ID: node.node_id, Name: '新名称', Country: node.country },
+      { silent: true },
+    ),
+  );
+  expect(post.mock.calls.every(([path]) => path === studio)).toBe(true);
 });
 
 it('imports curl into the existing node, infers its country and IP type, and clears the secret after saving', async () => {
@@ -97,7 +132,7 @@ it('imports curl into the existing node, infers its country and IP type, and cle
     },
   });
   expect(source.value).toBe('');
-  expect(editor.getByDisplayValue(password).getAttribute('type')).toBe('password');
+  expect(editor.getByDisplayValue(password)).toBeInstanceOf(HTMLTextAreaElement);
   expect(editor.getByText('马来西亚 · MY')).toBeTruthy();
   expect(editor.getByText('动态 IP')).toBeTruthy();
   change('节点名称', '新名称');
@@ -122,35 +157,136 @@ it('imports curl into the existing node, infers its country and IP type, and cle
   );
 });
 
+it('keeps newly pasted credentials hidden when the user has hidden the password', async () => {
+  const { post } = await renderNodes();
+  const editor = await edit();
+  fireEvent.click(await editor.findByRole('button', { name: '隐藏密码' }));
+  fireEvent.paste(editor.getByLabelText('快速导入'), {
+    clipboardData: { getData: () => 'next.example:8080:sample:replacement' },
+  });
+  const hidden = editor.getByLabelText<HTMLInputElement>('密码');
+  expect(hidden.type).toBe('password');
+  expect(hidden.value).toBe('replacement');
+  expect(editor.queryByRole('checkbox', { name: confirmReuse })).toBeNull();
+  fireEvent.click(editor.getByText('保存修改'));
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      endpoint + '/proxy',
+      expect.objectContaining({ host: 'next.example', port: 8080, password: 'replacement' }),
+      expect.objectContaining({ silent: true }),
+    ),
+  );
+});
+
 it.each([
   { field: '主机', update: { host: 'next.example' } },
   { field: '端口', update: { port: 8080 } },
   { field: '出站协议', update: { protocol: 'http' } },
-])('requires a new password when only $field changes', async ({ field, update }) => {
+])(
+  'requires confirmation to send the saved password after changing $field',
+  async ({ field, update }) => {
+    const { post } = await renderNodes();
+    const editor = await edit();
+    await editor.findByDisplayValue(savedProxy.host);
+    if (field === '出站协议') {
+      fireEvent.mouseDown(editor.getByRole('combobox', { name: field }));
+      fireEvent.click(
+        await screen.findByText('HTTP', { selector: '.ant-select-item-option-content' }),
+      );
+    } else {
+      change(field, String(update.host ?? update.port));
+    }
+    const save = editor.getByRole<HTMLButtonElement>('button', { name: '保存修改' });
+    expect(save.disabled).toBe(true);
+    fireEvent.click(save);
+    expect(post).toHaveBeenCalledTimes(1);
+    const confirm = editor.getByRole<HTMLInputElement>('checkbox', { name: confirmReuse });
+    expect(confirm.checked).toBe(false);
+    fireEvent.click(confirm);
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        endpoint + '/proxy',
+        expect.objectContaining({ node: node.node_id, ...update, password: savedProxy.password }),
+        expect.objectContaining({ silent: true }),
+      ),
+    );
+  },
+);
+
+it('requires a fresh confirmation for another host unless the password changes', async () => {
   const { post } = await renderNodes();
   const editor = await edit();
-  await editor.findByDisplayValue(savedProxy.host);
-  if (field === '出站协议') {
-    fireEvent.mouseDown(editor.getByRole('combobox', { name: field }));
-    fireEvent.click(
-      await screen.findByText('HTTP', { selector: '.ant-select-item-option-content' }),
-    );
-  } else {
-    change(field, String(update.host ?? update.port));
-  }
-  const save = editor.getByRole('button', { name: '保存修改' });
-  expect(save.hasAttribute('disabled')).toBe(true);
-  fireEvent.click(save);
-  expect(post).toHaveBeenCalledTimes(1);
+  await editor.findByDisplayValue(savedProxy.password);
+  change('主机', 'first.example');
+  fireEvent.click(editor.getByRole('checkbox', { name: confirmReuse }));
+  change('主机', 'second.example');
+  const save = editor.getByRole<HTMLButtonElement>('button', { name: '保存修改' });
+  expect(save.disabled).toBe(true);
   change('密码', 'replacement');
+  expect(editor.queryByRole('checkbox', { name: confirmReuse })).toBeNull();
   fireEvent.click(save);
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
       endpoint + '/proxy',
-      expect.objectContaining({ node: node.node_id, ...update, password: 'replacement' }),
+      expect.objectContaining({ host: 'second.example', password: 'replacement' }),
       expect.objectContaining({ silent: true }),
     ),
   );
+});
+
+it('previews an edited IPRoyal lifetime and reloads the deadline from the original session start', async () => {
+  const row = { ...node, royal_session: 'Abcd1234' };
+  const proxy = {
+    ...savedProxy,
+    host: 'geo.iproyal.com',
+    port: 12321,
+    password: 'fake_country-th_session-Abcd1234_lifetime-30m_streaming-1',
+  };
+  const start = Date.parse('2026-12-16T07:00:00Z');
+  const status = (minutes: number, elapsedSeconds: number) => ({
+    server_time: start + elapsedSeconds * 1000,
+    Nodes: [
+      {
+        node_id: row.node_id,
+        health: 'ready',
+        exit_ip: '192.0.2.1',
+        royal_session: row.royal_session,
+        royal_minutes: minutes,
+        royal_expires_at: start + minutes * 60000,
+      },
+    ],
+  });
+  // The browser clock differs from server time. Only the server knows how long the edit took.
+  vi.spyOn(Date, 'now').mockReturnValue(start + 3600000);
+  const { get, post } = await renderNodes([row], status(30, 240));
+  expect((await screen.findByRole('timer')).textContent).toBe('26:00');
+  get.mockResolvedValueOnce(new Msg(true, '', proxy));
+  const editor = await edit();
+  const password = await editor.findByLabelText<HTMLTextAreaElement>('密码');
+  expect(password.value).toBe(proxy.password);
+  expect(editor.getByText('设定时长 30 分钟')).toBeTruthy();
+  const updated = password.value.replace('_lifetime-30m', '_lifetime-15m');
+  change('密码', updated);
+  expect(editor.getByText('设定时长 15 分钟')).toBeTruthy();
+  expect(editor.queryByText('设定时长 30 分钟')).toBeNull();
+  post
+    .mockResolvedValueOnce(new Msg(true, '', true))
+    .mockResolvedValueOnce(new Msg(true, '', status(15, 250)));
+  fireEvent.click(editor.getByText('保存修改'));
+  await waitFor(() => expect(screen.getByRole('timer').textContent).toBe('10:50'));
+  expect(screen.getByRole('timer').title).toContain('15 分钟');
+  expect(post.mock.calls.map(([path]) => path)).toEqual([studio, endpoint + '/proxy', studio]);
+  expect(post.mock.calls[1][1]).toEqual({
+    ...proxy,
+    node: row.node_id,
+    password: updated,
+    label: row.label,
+    country: row.country,
+    ip_type: 'auto',
+  });
+  expect(screen.queryByDisplayValue(updated)).toBeNull();
 });
 
 it('retries a failed read and clears a rejected password edit when the editor is closed', async () => {
@@ -167,14 +303,14 @@ it('retries a failed read and clears a rejected password edit when the editor is
   fireEvent.click(save);
   fireEvent.click(save);
   await editor.findByText('代理配置已变更');
-  expect(post.mock.calls.map(([path]) => path)).toEqual([
-    '/panel/api/xray/studio',
-    endpoint + '/proxy',
-  ]);
+  expect(post.mock.calls.map(([path]) => path)).toEqual([studio, endpoint + '/proxy']);
+  fireEvent.click(editor.getByRole('button', { name: '隐藏密码' }));
   fireEvent.click(editor.getByRole('button', { name: /^取\s*消$/ }));
+  await waitFor(() => expect(screen.queryByDisplayValue('temporary')).toBeNull());
+  get.mockResolvedValueOnce(new Msg(true, '', { ...savedProxy, password: 'fresh-value' }));
   const reopened = await edit();
-  await reopened.findByDisplayValue(savedProxy.host);
-  expect(reopened.getByLabelText<HTMLInputElement>('密码').value).toBe('');
+  expect(await reopened.findByDisplayValue('fresh-value')).toBeInstanceOf(HTMLTextAreaElement);
+  expect(reopened.queryByDisplayValue('temporary')).toBeNull();
   expect(reopened.queryByText('代理配置已变更')).toBeNull();
 });
 
@@ -194,9 +330,18 @@ it('ignores late proxy details from a cancelled editor when saving another node'
   await editor.findByDisplayValue(savedProxy.host);
   change('用户名', 'second');
   await act(async () => {
-    release(new Msg(true, '', { ...savedProxy, host: 'late.example', revision: 'late' }));
+    release(
+      new Msg(true, '', {
+        ...savedProxy,
+        host: 'late.example',
+        password: 'late-value',
+        revision: 'late',
+      }),
+    );
   });
   expect(editor.queryByDisplayValue('late.example')).toBeNull();
+  expect(editor.queryByDisplayValue('late-value')).toBeNull();
+  expect(editor.getByLabelText<HTMLTextAreaElement>('密码').value).toBe(savedProxy.password);
   fireEvent.click(editor.getByText('保存修改'));
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
@@ -205,6 +350,7 @@ it('ignores late proxy details from a cancelled editor when saving another node'
         node: second.node_id,
         revision: savedProxy.revision,
         host: savedProxy.host,
+        password: savedProxy.password,
         username: 'second',
       }),
       expect.objectContaining({ silent: true }),

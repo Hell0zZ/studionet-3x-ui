@@ -8,6 +8,7 @@ export const savedProxy = {
   host: 'proxy.example',
   port: 1080,
   username: 'sample',
+  password: 'sample-password+@:&',
   provider: '',
   revision: 'revision-a',
 };

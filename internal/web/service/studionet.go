@@ -58,6 +58,18 @@ func (l *StudioLine) invalidateProbe() {
 	l.Observation = Observation{}
 }
 
+func (l *StudioLine) probeFingerprint(in *model.Inbound, c *model.Client, method string, outbound json.RawMessage, dns Policy) string {
+	fp := fmt.Sprint(in.Port, in.StreamSettings, c.ID, string(outbound), l.Country, dns)
+	if in.Protocol == model.Shadowsocks {
+		fp += fmt.Sprint(in.Protocol, method, c.Password)
+	}
+	// Preserve checks from before generation tracking until a relevant setting changes.
+	if l.Generation != 0 {
+		fp += fmt.Sprintf("#%d", l.Generation)
+	}
+	return digest(fp)
+}
+
 // Only the owner can request a link. Legacy digest-only grants remain valid.
 func (p profile) linkToken(g model.StudioGrant) string {
 	if p.LinkKey == "" || p.Nonces[g.ID] == "" {
@@ -384,15 +396,7 @@ func (p profile) studioItems(db *gorm.DB, rows []model.Inbound, running bool) ([
 				n.RoyalMinutes = req.royalMinutes()
 			}
 		}
-		// Preserve checks from before generation tracking until a relevant setting changes.
-		fp := fmt.Sprint(in.Port, in.StreamSettings, c.ID, string(routes.outbounds[target]), n.Country, n.DNS)
-		if in.Protocol == model.Shadowsocks {
-			fp += fmt.Sprint(in.Protocol, creds.Method, c.Password)
-		}
-		if l.Generation != 0 {
-			fp += fmt.Sprintf("#%d", l.Generation)
-		}
-		n.fp = digest(fp)
+		n.fp = l.probeFingerprint(&in, &c, creds.Method, routes.outbounds[target], n.DNS)
 		if queued, ok := manualProbes.Load(n.ID); ok {
 			n.Checking = queued == n.fp
 			if !n.Checking {

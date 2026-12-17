@@ -12,7 +12,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
-// Check the password only through the saved outbound, never through the edit response.
+// The owner editor must return the exact credentials in this node's saved outbound.
 func checkRelayProxy(t *testing.T, n studioItem, want RelayRequest) RelayProxyInfo {
 	t.Helper()
 	info, err := ReadRelayProxy(1, n.ID)
@@ -22,7 +22,7 @@ func checkRelayProxy(t *testing.T, n studioItem, want RelayRequest) RelayProxyIn
 	var fields map[string]any
 	expected := map[string]any{
 		"protocol": want.Protocol, "host": want.Host, "port": float64(want.Port),
-		"username": want.Username, "provider": want.Provider, "revision": info.Revision,
+		"username": want.Username, "password": want.Password, "provider": want.Provider, "revision": info.Revision,
 	}
 	if json.Unmarshal(mustJSON(t, info), &fields) != nil || !reflect.DeepEqual(fields, expected) ||
 		strings.Contains(info.Revision, want.Password) {
@@ -100,7 +100,7 @@ func TestRelayProxyPreservesLinks(t *testing.T) {
 				t.Fatal("old revision overwrote a newer upstream")
 			}
 			change.Revision = updated.Revision
-			change.Username, change.Password = "updated-user", ""
+			change.Username, change.Password = "updated-user", updated.Password
 			if err := change.Apply(1, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -116,7 +116,7 @@ func TestRelayProxyMetadataOnly(t *testing.T) {
 	before := studioRequest(t, StudioRequest{}).Nodes[0]
 	rev := checkRelayProxy(t, n, r).Revision
 	rename := RelayProxyChange{Node: n.ID, Revision: rev, RelayRequest: r}
-	rename.Label, rename.Password = "renamed", ""
+	rename.Label = "renamed"
 	if err := rename.Apply(1, func() error { t.Fatal("rename reloaded Xray"); return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -275,6 +275,9 @@ func TestRelayProxyRejectsInvalidEdits(t *testing.T) {
 		"invalid port":     func(c *RelayProxyChange) { c.Port = 65536 },
 		"invalid username": func(c *RelayProxyChange) { c.Username = "user:pass" },
 		"invalid provider": func(c *RelayProxyChange) { c.Provider = "iproyal" },
+		"missing password": func(c *RelayProxyChange) { c.Password = "" },
+		"blank password":   func(c *RelayProxyChange) { c.Password = "   " },
+		"rename only":      func(c *RelayProxyChange) { c.Label, c.Username, c.Password = "new-label", r.Username, "" },
 		"changed host":     func(c *RelayProxyChange) { c.Host, c.Password = "other.example.org", "" },
 		"changed port":     func(c *RelayProxyChange) { c.Port, c.Password = 1081, "" },
 		"changed protocol": func(c *RelayProxyChange) { c.Protocol, c.Password = "http", "" },
@@ -337,5 +340,197 @@ func TestRelayProxyRollback(t *testing.T) {
 	}
 	if !reflect.DeepEqual(snapshotRows(t, my.Token), before) || len(snapshotRows(t, th.Token)) != 0 {
 		t.Fatal("failed reload changed personal credentials or country membership")
+	}
+}
+
+func TestRelayProxyLifetimePreservesSession(t *testing.T) {
+	setupBulkDB(t)
+	r := royalQualityRelay()
+	const base = "mock_country-my_session-Test1234"
+	r.Password = base + "_lifetime-30m_streaming-1"
+	start := time.Now().UTC().Add(-6 * time.Minute)
+	q := royalTestReport("192.0.2.2", r.Country)
+	q.CheckedAt, q.Passed, q.Reasons = start, true, nil
+	key := r.previewKey(1)
+	t.Cleanup(func() {
+		royalPreviews.Lock()
+		defer royalPreviews.Unlock()
+		delete(royalPreviews.byKey, key)
+	})
+	r.RememberRoyalQuality(1, q.IP, start, q)
+	if _, err := r.Create(1, nil); err != nil {
+		t.Fatal(err)
+	}
+	mockReady(t, studioRequest(t, StudioRequest{}).Nodes[0])
+	view := studioSelectAll(t)
+	original := view.Nodes[0]
+	before := snapshotRows(t, view.Token)
+	if len(before) != 1 || before[0].Connection == nil || original.Quality == nil || original.Checked == "" ||
+		original.RoyalExpiresAt != start.Add(30*time.Minute).UnixMilli() {
+		t.Fatal("missing original credentials or measurements")
+	}
+	previous := original
+	for _, tc := range []struct {
+		option  string
+		minutes int
+	}{
+		{"_lifetime-15m", 15}, {"_lifetime-45m", 45}, {"_lifetime-1m", 1}, {"", 0}, {"_lifetime-30m", 30},
+	} {
+		info := checkRelayProxy(t, original, r)
+		r.Password = base + tc.option + "_streaming-1"
+		edit := RelayProxyChange{Node: original.ID, Revision: info.Revision, RelayRequest: r}
+		calls := 0
+		if err := edit.Apply(1, func() error { calls++; return nil }); err != nil || calls != 1 {
+			t.Fatal("lifetime edit failed to reload exactly once", err)
+		}
+		checkRelayProxy(t, original, r)
+		v := studioRequest(t, StudioRequest{})
+		got := v.Nodes[0]
+		if got.ID != original.ID || got.InboundID != original.InboundID || got.RoyalSession != original.RoyalSession ||
+			got.IP != q.IP || got.Checked != original.Checked || got.Resolver != original.Resolver ||
+			got.ResolverCountry != original.ResolverCountry || !reflect.DeepEqual(snapshotRows(t, view.Token), before) {
+			t.Fatal("lifetime edit changed the identity, subscription, IP or DNS observation")
+		}
+		if got.royalHash == previous.royalHash || got.generation <= previous.generation || got.fp == previous.fp ||
+			storeObservation(1, previous, Observation{Fingerprint: previous.fp, IP: "192.0.2.9"}) == nil {
+			t.Fatal("stale probe was not invalidated")
+		}
+		var want int64
+		if tc.minutes > 0 {
+			want = start.Add(time.Duration(tc.minutes) * time.Minute).UnixMilli()
+		}
+		if got.RoyalMinutes != tc.minutes || got.RoyalExpiresAt != want || tc.minutes == 1 && want >= v.ServerTime {
+			t.Fatal("lifetime edit changed the session start or renewed an expired lease")
+		}
+		if tc.minutes == 15 || tc.minutes == 45 {
+			if got.Quality == nil || !got.Quality.Passed || got.Quality.ExpiresAt.UnixMilli() != want {
+				t.Fatal("quality report did not follow the lease")
+			}
+		} else if got.Quality != nil && (got.Quality.Passed || got.Quality.ExpiresAt.UnixMilli() != want) {
+			t.Fatal("expired or removed lifetime retained stale quality")
+		}
+		list, err := ReadRelays(1, 0)
+		if err != nil || strings.Contains(string(mustJSON(t, []any{v, list, before})), base) {
+			t.Fatal("lifetime edit exposed a password outside the owner editor")
+		}
+		previous = got
+	}
+}
+
+func TestRelayProxyLifetimeSuspension(t *testing.T) {
+	setupBulkDB(t)
+	r := royalQualityRelay()
+	r.Inbound = "shadowsocks"
+	if _, err := r.Create(1, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.Inbound = ""
+	n := studioRequest(t, StudioRequest{}).Nodes[0]
+	o := Observation{Fingerprint: n.fp, IP: "192.0.2.2", Resolver: "192.0.2.3", ResolverCountry: "CN", Checked: time.Now().UTC().Format(time.RFC3339)}
+	if err := storeObservation(1, n, o); err != nil {
+		t.Fatal(err)
+	}
+	v := studioSelectAll(t)
+	paused := v.Nodes[0]
+	start := paused.RoyalExpiresAt - 15*time.Minute.Milliseconds()
+	for _, country := range []string{"MY", "TH"} {
+		info := checkRelayProxy(t, n, r)
+		r.Country = country
+		r.Password = strings.Replace(info.Password, "_lifetime-15m", "_lifetime-30m", 1)
+		if country == "TH" {
+			r.Password = strings.Replace(info.Password, "_lifetime-30m", "_lifetime-45m", 1)
+		}
+		edit := RelayProxyChange{Node: n.ID, Revision: info.Revision, RelayRequest: r}
+		if err := edit.Apply(1, nil); err != nil {
+			t.Fatal(err)
+		}
+		o.Fingerprint, o.ResolverCountry = paused.fp, "MY"
+		if storeObservation(1, paused, o) == nil {
+			t.Fatal("accepted a late unblocking result")
+		}
+		got := studioRequest(t, StudioRequest{}).Nodes[0]
+		if got.PausedAt == "" || got.PausedAt != paused.PausedAt || got.BlockReason != "dns_cn" || got.IP != paused.IP ||
+			got.RoyalExpiresAt != start+int64(r.royalMinutes())*time.Minute.Milliseconds() {
+			t.Fatal("lifetime edit bypassed suspension or renewed the session")
+		}
+		if country == "MY" && (got.ResolverCountry != "CN" || got.Checked != paused.Checked) ||
+			country == "TH" && (got.ResolverCountry != "" || got.Checked != "") {
+			t.Fatal("DNS observation was not tied to the expected country")
+		}
+		paused = got
+	}
+}
+
+func TestRelayProxyLifetimeRollback(t *testing.T) {
+	setupBulkDB(t)
+	r, n, _ := createRoyalQualityNode(t)
+	before := studioRequest(t, StudioRequest{}).Nodes[0]
+	edit := RelayProxyChange{Node: n.ID, Revision: checkRelayProxy(t, n, r).Revision, RelayRequest: r}
+	edit.Password = strings.Replace(r.Password, "_lifetime-15m", "_lifetime-30m", 1)
+	calls := 0
+	err := edit.Apply(1, func() error {
+		calls++
+		if calls == 1 {
+			return errors.New("mock restart failure")
+		}
+		return nil
+	})
+	if err == nil || calls != 2 || !reflect.DeepEqual(studioRequest(t, StudioRequest{}).Nodes[0], before) {
+		t.Fatal("lifetime rollback did not restore previous measurements")
+	}
+	checkRelayProxy(t, n, r)
+}
+
+func TestRelayProxyLifetimeOnly(t *testing.T) {
+	for name, change := range map[string]func(*RelayRequest){
+		"username":  func(r *RelayRequest) { r.Username += "-new" },
+		"password":  func(r *RelayRequest) { r.Password = "new-" + r.Password },
+		"protocol":  func(r *RelayRequest) { r.Protocol = "http" },
+		"gateway":   func(r *RelayRequest) { r.Host, r.Provider = "other.example.org", "generic" },
+		"session":   func(r *RelayRequest) { r.Password = strings.Replace(r.Password, "Qual1234", "Next1234", 1) },
+		"option":    func(r *RelayRequest) { r.Password += "_streaming-1" },
+		"duplicate": func(r *RelayRequest) { r.Password += "_lifetime-5m" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupBulkDB(t)
+			r, n, _ := createRoyalQualityNode(t)
+			info := checkRelayProxy(t, n, r)
+			r.Password = strings.Replace(info.Password, "_lifetime-15m", "_lifetime-30m", 1)
+			change(&r)
+			edit := RelayProxyChange{Node: n.ID, Revision: info.Revision, RelayRequest: r}
+			if err := edit.Apply(1, nil); err != nil {
+				t.Fatal(err)
+			}
+			got := studioRequest(t, StudioRequest{}).Nodes[0]
+			if got.IP != "" || got.RoyalExpiresAt != 0 || got.Checked != "" || got.Quality != nil {
+				t.Fatal("a different upstream inherited the previous measurements")
+			}
+		})
+	}
+}
+
+func TestRelayProxyLifetimeRejectsStaleMeasurements(t *testing.T) {
+	setupBulkDB(t)
+	r, n, _ := createRoyalQualityNode(t)
+	p, err := getProfile(studioDB(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := p.Lines[n.ID]
+	line.Fingerprint = "obsolete-dns"
+	line.Quality.CheckedAt = time.Now().Add(-2 * time.Minute)
+	line.Quality.ExpiresAt = time.Now().Add(-time.Minute)
+	if err := saveProfile(studioDB(), 1, p); err != nil {
+		t.Fatal(err)
+	}
+	edit := RelayProxyChange{Node: n.ID, Revision: checkRelayProxy(t, n, r).Revision, RelayRequest: r}
+	edit.Password = strings.Replace(r.Password, "_lifetime-15m", "_lifetime-30m", 1)
+	if err := edit.Apply(1, nil); err != nil {
+		t.Fatal(err)
+	}
+	got := studioRequest(t, StudioRequest{}).Nodes[0]
+	if got.Checked != "" || got.Resolver != "" || got.Quality != nil || got.IP != line.LastExit ||
+		got.RoyalExpiresAt != line.RoyalStartedAt+30*time.Minute.Milliseconds() {
+		t.Fatal("lifetime edit revived stale DNS or quality data, or discarded a valid exit")
 	}
 }
