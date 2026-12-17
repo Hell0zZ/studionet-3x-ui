@@ -266,6 +266,9 @@ func bindStudio(tx *gorm.DB, in model.Inbound, email, raw string, r RelayRequest
 	if err := tx.Create(&b).Error; err != nil {
 		return err
 	}
+	if err := allocateAutomaticAccess(tx, in, b.Node); err != nil {
+		return err
+	}
 	p, err := getProfile(tx, in.UserId)
 	if err != nil {
 		return err

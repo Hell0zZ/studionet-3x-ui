@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -219,6 +220,8 @@ func TestStudioGrantDoesNotFollowRecreatedNode(t *testing.T) {
 	v := studioTestServer(t, 1)
 	n := v.Nodes[0]
 	id, token := selectedGrant(t, 1, n.ID)
+	auto := studioRequest(t, StudioRequest{Action: "create", Name: "Automatic", Scope: "all_nodes"})
+	old := snapshotRows(t, auto.Token)[0]
 	if _, err := new(InboundService).SetPanelInboundEnable(n.InboundID, false); err != nil {
 		t.Fatal(err)
 	}
@@ -230,6 +233,11 @@ func TestStudioGrantDoesNotFollowRecreatedNode(t *testing.T) {
 	if len(rows) != 1 || rows[0].Name != n.Name || rows[0].ID == n.ID || rows[0].Connection == nil {
 		t.Fatal("expected a fresh node with the same display name")
 	}
+	replacement := snapshotRows(t, auto.Token)
+	if len(replacement) != 1 || replacement[0].ID != rows[0].ID || replacement[0].Connection["uuid"] == nil ||
+		replacement[0].Connection["uuid"] == old.Connection["uuid"] || replacement[0].Connection["uuid"] == rows[0].Connection["uuid"] {
+		t.Fatal("automatic grant did not receive fresh credentials for the replacement")
+	}
 	var g model.StudioGrant
 	if err := studioDB().Where("id = ?", id).Take(&g).Error; err != nil || g.Filter != "" {
 		t.Fatal("removed node retained in selected grant")
@@ -239,6 +247,132 @@ func TestStudioGrantDoesNotFollowRecreatedNode(t *testing.T) {
 		t.Fatal("recreated node inherited personal access")
 	}
 	rejectGrantRequest(t, 1, StudioRequest{Action: "assign", ID: id, Name: "Personal", Filter: n.ID})
+}
+
+func TestStudioAutomaticGrantInventory(t *testing.T) {
+	setupBulkDB(t)
+	studioRequest(t, StudioRequest{Action: "saveServer", Name: "Test", Entry: "edge.example.org"})
+	a := studioRequest(t, StudioRequest{Action: "create", Name: "A", Scope: "all_nodes"})
+	if a.Token == "" || len(a.Grants) != 1 || a.Grants[0].Scope != "all_nodes" || a.Grants[0].Filter != "" ||
+		string(mustJSON(t, snapshotRows(t, a.Token))) != "[]" {
+		t.Fatal("expected an empty automatic subscription")
+	}
+	b := studioRequest(t, StudioRequest{Action: "create", Name: "B", Scope: "all_nodes"})
+	if _, err := sampleRelay(9).Create(2, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []RelayRequest{sampleRelay(1), {Protocol: "direct"}} {
+		if _, err := r.Create(1, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// No authenticated feed has been fetched since creation. Both sets
+	// of TCP ports must already be available for firewall configuration.
+	v := studioRequest(t, StudioRequest{Action: "server"})
+	if len(v.Nodes) != 2 || len(v.Grants) != 2 || len(v.Grants[0].Ports) != 2 || len(v.Grants[1].Ports) != 2 {
+		t.Fatal("wrong owner or missing automatic port reservations")
+	}
+	first, second := snapshotRows(t, a.Token), snapshotRows(t, b.Token)
+	if len(first) != 2 || len(second) != 2 || first[1].Kind != "server_direct" {
+		t.Fatal("all_nodes must include direct and residential nodes for this owner alone")
+	}
+	for i, node := range v.Nodes {
+		ca, cb := first[i].Connection, second[i].Connection
+		if ca["port"] != v.Grants[0].Ports[node.ID] || cb["port"] != v.Grants[1].Ports[node.ID] ||
+			ca["port"] == cb["port"] || ca["uuid"] == cb["uuid"] ||
+			ca["uuid"] == node.credentials.UUID || cb["uuid"] == node.credentials.UUID {
+			t.Fatal("automatic subscriptions must use separate reserved ports and credentials")
+		}
+	}
+}
+
+func TestStudioAutomaticGrantRestartAndRollback(t *testing.T) {
+	setupBulkDB(t)
+	t.Cleanup(closeStudioGates)
+	studioRequest(t, StudioRequest{Action: "saveServer", Name: "Test", Entry: "edge.example.org"})
+	a := studioRequest(t, StudioRequest{Action: "create", Name: "A", Scope: "all_nodes"})
+	id := a.Grants[0].ID
+	studioRequest(t, StudioRequest{Action: "create", Name: "B", Scope: "all_nodes"})
+	r := sampleRelay(1)
+	r.Inbound = "shadowsocks"
+	db := studioDB()
+	assertEmpty := func() {
+		t.Helper()
+		var count int64
+		if err := db.Model(&model.StudioAccess{}).Count(&count).Error; err != nil || count != 0 ||
+			len(studioRequest(t, StudioRequest{}).Nodes) != 0 || len(gates) != 0 || len(accessEndpoints) != 0 {
+			t.Fatal("failed creation left a node, credential or listener")
+		}
+	}
+	// Failure after one successful reservation must roll the entire create back.
+	if err := db.Exec("CREATE TRIGGER fail_port BEFORE INSERT ON studio_accesses WHEN EXISTS (SELECT 1 FROM studio_accesses) BEGIN SELECT RAISE(FAIL, 'fixture'); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Create(1, nil); err == nil {
+		t.Fatal("accepted incomplete port reservations")
+	}
+	assertEmpty()
+	if err := db.Exec("DROP TRIGGER fail_port").Error; err != nil {
+		t.Fatal(err)
+	}
+	reload := func() {
+		t.Helper()
+		cfg, err := new(XrayService).GetXrayConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range cfg.InboundConfigs {
+			cfg.InboundConfigs[i].Listen = []byte(`"127.0.0.1"`)
+		}
+		if err := prepareStudioGates(cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := 0
+	_, err := r.Create(1, func() error {
+		calls++
+		if calls == 1 {
+			reload()
+			if len(accessEndpoints) != 2 {
+				t.Fatal("missing automatic listeners during apply")
+			}
+			return errors.New("failed after opening ports")
+		}
+		assertEmpty()
+		return nil
+	})
+	if err == nil || calls != 2 {
+		t.Fatal("failed apply was not compensated")
+	}
+	studioRequest(t, StudioRequest{Action: "disable", ID: id})
+	created, err := r.Create(1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := studioRequest(t, StudioRequest{Action: "server"})
+	node := v.Nodes[0].ID
+	key, port := accessKey{id, node}, v.Grants[0].Ports[node]
+	reload()
+	if _, err := StudioSnapshotFor(a.Token, true, "ss"); err != ErrStudioAuth || port == 0 ||
+		accessEndpoints[key] != nil || len(accessEndpoints) != 1 {
+		t.Fatal("disabled grant lost its reservation or authorized a new SS node")
+	}
+	studioRequest(t, StudioRequest{Action: "enable", ID: id})
+	for range 2 {
+		ep := accessEndpoints[key]
+		if ep == nil || ep.access.Port != port || ep.access.Secret == created.Password || len(accessEndpoints) != 2 {
+			t.Fatal("restore did not use the reserved SS endpoint")
+		}
+		feed, err := StudioSnapshotFor(a.Token, true, "vless,ss")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := feed.(map[string]any)["nodes"].([]studioRow)
+		if len(rows) != 1 || rows[0].Connection["password"] != ep.access.Secret || rows[0].Connection["port"] != port {
+			t.Fatal("feed changed the SS endpoint")
+		}
+		reload()
+	}
 }
 
 func TestStudioGrantRollbackKeepsLiveCredentials(t *testing.T) {

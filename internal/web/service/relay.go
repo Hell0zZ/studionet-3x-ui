@@ -240,12 +240,17 @@ func (r RelayRequest) Create(userID int, apply func() error) (*RelayResult, erro
 	var old model.Setting
 	var createdClient model.ClientRecord
 	var next string
+	var rolledBackNode string
 	var missing bool
 	invalidate := func() { InvalidateSettingKey(key); InvalidateSubData(); InvalidateAllInboundMeta() }
 	transaction := func(fn func(*gorm.DB) error) error {
 		studioLock.Lock()
 		defer studioLock.Unlock()
-		return db.Transaction(fn)
+		err := db.Transaction(fn)
+		if err == nil && rolledBackNode != "" {
+			retireStudioNodeLocked(rolledBackNode)
+		}
+		return err
 	}
 	err = transaction(func(tx *gorm.DB) error {
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("key = ?", key).First(&old).Error
@@ -359,6 +364,12 @@ func (r RelayRequest) Create(userID int, apply func() error) (*RelayResult, erro
 			if e := tx.First(&binding, "inbound = ? AND email = ?", in.Id, client.Email).Error; e != nil {
 				return e
 			}
+			// Explicit selections cannot include a pending relay, but
+			// automatic grants have reserved its ports since creation.
+			if e := dropNodeAccess(tx, userID, binding.Node, nil); e != nil {
+				return e
+			}
+			rolledBackNode = binding.Node
 			p, e := getProfile(tx, userID)
 			if e != nil {
 				return e

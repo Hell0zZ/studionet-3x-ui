@@ -192,6 +192,39 @@ func inScope(g model.StudioGrant, n studioRow) bool {
 	return n.Kind == "residential" && (g.Scope == "all" || g.Scope == "country" && g.Filter == n.Country)
 }
 
+// Only an explicit all_nodes request authorizes future nodes. A list of every
+// current node is still a fixed selection, including on older clients.
+func assignStudioScope(g *model.StudioGrant, r StudioRequest, nodes []studioItem) error {
+	scope := r.Scope
+	if scope == "" && r.Action == "assign" {
+		scope = "selected" // Existing editors only sent Filter when editing.
+	}
+	switch scope {
+	case "all_nodes":
+		if r.Filter != "" {
+			return errStudio
+		}
+	case "selected":
+		if r.Filter == "" {
+			return errStudio
+		}
+		valid := map[string]bool{}
+		for _, n := range nodes {
+			valid[n.ID] = !relayApplying(n.InboundID)
+		}
+		for _, id := range strings.Split(r.Filter, ",") {
+			if !valid[id] {
+				return errStudio
+			}
+			delete(valid, id)
+		}
+	default:
+		return errStudio
+	}
+	g.Scope, g.Filter = scope, r.Filter
+	return nil
+}
+
 // Xray rebuilds its client list from the normalized memberships, excluding depleted users.
 // Read only the identity fields needed to check the managed clients in a single query.
 type studioClientID struct {
@@ -606,7 +639,7 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 				}
 			}
 			if r.Action == "create" {
-				if p.Entry == "" || r.Scope != "selected" {
+				if p.Entry == "" {
 					return errStudio
 				}
 				g = model.StudioGrant{ID: uuid.NewString(), Owner: owner, Name: r.Name, Enabled: true}
@@ -614,22 +647,11 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 				return errStudio
 			}
 			if r.Action == "assign" || r.Action == "create" {
-				if r.Filter == "" || (r.Scope != "" && r.Scope != "selected") {
-					return errStudio
-				}
-				valid := map[string]bool{}
-				for _, n := range v.Nodes {
-					valid[n.ID] = !relayApplying(n.InboundID)
-				}
-				for _, id := range strings.Split(r.Filter, ",") {
-					if !valid[id] {
-						return errStudio
-					}
-					delete(valid, id)
-				}
 				// An explicit assignment converts a legacy feed in place. Keep
 				// its token and identity, then stage independent credentials below.
-				g.Scope, g.Filter = "selected", r.Filter
+				if e = assignStudioScope(&g, r, v.Nodes); e != nil {
+					return e
+				}
 			}
 			switch r.Action {
 			case "link":
@@ -698,12 +720,7 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 		}
 	}
 	if r.Action == "delete" {
-		manualProbes.Delete(r.ID)
-		cutAccess(func(k accessKey) bool { return k.node != r.ID })
-		if g := gates[r.ID]; g != nil {
-			g.retire()
-			delete(gates, r.ID)
-		}
+		retireStudioNodeLocked(r.ID)
 	}
 	if r.Action == "delete" || r.Action == "line" {
 		InvalidateSettingKey("xrayTemplateConfig")
@@ -764,10 +781,10 @@ func studioSubscriptionRows(db *gorm.DB, v studioView, g model.StudioGrant, opts
 			if g.Scope != "server" {
 				a, ok := personal[n.ID]
 				var err error
-				// Legacy scopes can acquire new nodes. Never hand out the owner
-				// credential, even on an upgrade or an incomplete assignment.
+				// Repair legacy or incomplete assignments without ever
+				// handing out the owner's credential.
 				if !ok {
-					a, err = allocateAccess(db, g, n)
+					a, err = allocateAccess(db, g.ID, n.ID, n.inbound)
 					if err != nil {
 						return nil, err
 					}

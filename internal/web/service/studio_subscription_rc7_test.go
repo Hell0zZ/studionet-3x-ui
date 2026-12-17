@@ -12,8 +12,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
-// Exercise historical links from existing installations without allowing
-// the current API to issue new implicit or automatically expanding grants.
+// Exercise historical links without relying on which scopes the current API issues.
 func legacyStudioGrant(t *testing.T, scope, name, filter, entry string) studioView {
 	t.Helper()
 	db := studioDB()

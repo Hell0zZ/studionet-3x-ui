@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Checkbox, Input, Modal, Popconfirm, Space, Tag, Typography } from 'antd';
+import { Alert, Button, Checkbox, Input, Modal, Popconfirm, Radio, Tag, Typography } from 'antd';
 import {
   CopyOutlined,
   PlusOutlined,
@@ -23,9 +23,11 @@ export type Grant = {
 };
 
 type Changes = { Grants: Grant[]; Nodes: NodeInfo[]; PreviewNodes?: NodeInfo[] };
+type Scope = 'all_nodes' | 'selected';
+type Assignment = { Name: string; Scope: Scope; Filter: string };
 type Request =
-  | { Action: 'create'; Name: string; Scope: 'selected'; Filter: string }
-  | { Action: 'assign'; ID: string; Name: string; Filter: string }
+  | ({ Action: 'create' } & Assignment)
+  | ({ Action: 'assign'; ID: string } & Assignment)
   | { Action: 'link' | 'rotate' | 'enable' | 'disable' | 'revoke'; ID: string };
 export type GrantFeedback = { type: 'error' | 'success'; title: string };
 type Props = {
@@ -42,7 +44,7 @@ type Props = {
   onChange: (changes: Changes) => void;
   status: (node: NodeInfo) => string;
 };
-type Draft = { grant?: Grant; name: string; ids: string[] };
+type Draft = { grant?: Grant; name: string; scope: Scope; ids: string[] };
 type Link = { name: string; value: string; failed?: boolean };
 
 const confirmations = {
@@ -64,6 +66,17 @@ const confirmations = {
 };
 
 const oldCredentials = '以前下载的原节点凭据仍可能有效。如需收回，请停用并重建原节点。';
+
+function includesAll(grant: Grant) {
+  return grant.Scope === 'all_nodes' || grant.Scope === 'server';
+}
+
+function scopeLabel(grant: Grant) {
+  if (includesAll(grant)) return '全部节点 · 自动加入';
+  if (grant.Scope === 'all') return '全部住宅节点';
+  if (grant.Scope === 'country') return countryName(grant.Filter) + '住宅节点';
+  return '指定节点';
+}
 
 function assigned(grant: Grant, nodes: NodeInfo[], preview?: NodeInfo[]) {
   if (grant.Scope === 'selected') return grant.Filter.split(',').filter(Boolean);
@@ -131,6 +144,8 @@ export default function Subscriptions({
     setDraft({
       grant,
       name: grant?.Name || '',
+      // Never expand a fixed grant just because it currently covers every node.
+      scope: !grant || includesAll(grant) ? 'all_nodes' : 'selected',
       ids: grant ? assigned(grant, nodes, preview).filter((id) => byId.has(id)) : [],
     });
   }
@@ -185,25 +200,32 @@ export default function Subscriptions({
   const duplicate = grants.some(
     (g) => g.ID !== draft?.grant?.ID && g.Name.toLowerCase() === name.toLowerCase(),
   );
+  const automatic = draft?.scope === 'all_nodes';
+  const selected = new Set(draft?.ids);
+  const selectedIds = nodes.filter((n) => selected.has(n.node_id)).map((n) => n.node_id);
+  const canSave = validName && !duplicate && (automatic || selectedIds.length > 0);
   const removed = draft?.grant
-    ? assigned(draft.grant, nodes, preview).filter((id) => !draft.ids.includes(id))
+    ? assigned(draft.grant, nodes, preview).filter(
+        (id) => !byId.has(id) || (!automatic && !selected.has(id)),
+      )
     : [];
   const notEditable = removed.filter((id) => !byId.has(id)).length;
-  const selectedAll = nodes.length > 0 && draft?.ids.length === nodes.length;
   const term = query.trim().toLowerCase();
   const matches = term ? nodes.filter((n) => matchesQuery(n, term)) : nodes;
-  const legacy = (grant: Grant) => grant.ID === serverID || grant.Scope !== 'selected';
+  const legacy = (grant: Grant) =>
+    grant.ID === serverID || (grant.Scope !== 'selected' && grant.Scope !== 'all_nodes');
 
   function save() {
-    if (!draft || !validName || duplicate || !draft.ids.length) return;
-    const Filter = nodes
-      .filter((n) => draft.ids.includes(n.node_id))
-      .map((n) => n.node_id)
-      .join(',');
+    if (!draft || !canSave) return;
+    const assignment = {
+      Name: name,
+      Scope: draft.scope,
+      Filter: automatic ? '' : selectedIds.join(','),
+    };
     return request(
       draft.grant
-        ? { Action: 'assign', ID: draft.grant.ID, Name: name, Filter }
-        : { Action: 'create', Name: name, Scope: 'selected', Filter },
+        ? { Action: 'assign', ID: draft.grant.ID, ...assignment }
+        : { Action: 'create', ...assignment },
       name,
     );
   }
@@ -240,19 +262,19 @@ export default function Subscriptions({
         <Button
           type="primary"
           icon={<PlusOutlined aria-hidden />}
-          disabled={busy || !configured || !nodes.length}
+          disabled={busy || !configured}
           onClick={() => edit()}
         >
           创建订阅
         </Button>
       </div>
-      {!configured || !nodes.length || !grants.length ? (
+      {!configured || !grants.length ? (
         <Typography.Text type="secondary">
           {!configured
             ? '请先保存服务器名称和公网地址。'
             : !nodes.length
-              ? '暂无可分配节点，请先到「新建中转」创建节点。'
-              : '点击「创建订阅」选择节点。如需使用全部节点，点击「全选」。'}
+              ? '可以先创建「全部节点」订阅，之后新增的节点会自动加入。'
+              : '点击「创建订阅」，可订阅全部节点或指定节点。'}
         </Typography.Text>
       ) : null}
       {!draft && feedback && <Alert showIcon {...feedback} />}
@@ -264,6 +286,7 @@ export default function Subscriptions({
               <div className="sn-grant-name">
                 <strong>{g.Name}</strong>
                 <Tag color={g.Enabled ? 'green' : 'default'}>{g.Enabled ? '已启用' : '已停用'}</Tag>
+                <Tag color={includesAll(g) ? 'blue' : 'default'}>{scopeLabel(g)}</Tag>
                 <Typography.Text type="secondary">{ids.length} 个节点</Typography.Text>
               </div>
               <div className="sn-grant-actions">
@@ -306,9 +329,14 @@ export default function Subscriptions({
                   </Tag>
                 );
               })}
-              {!ids.length && (
-                <Typography.Text type="warning">请编辑并重新分配节点</Typography.Text>
-              )}
+              {!ids.length &&
+                (g.Scope === 'selected' ? (
+                  <Typography.Text type="warning">请编辑并重新分配节点</Typography.Text>
+                ) : (
+                  <Typography.Text type="secondary">
+                    暂无节点，新增符合范围的节点后会自动加入。
+                  </Typography.Text>
+                ))}
             </div>
             {g.Scope === 'server' && (
               <Typography.Text type="secondary">
@@ -328,7 +356,7 @@ export default function Subscriptions({
           okText={draft.grant ? '保存修改' : '确认创建'}
           cancelText="取消"
           confirmLoading={busy}
-          okButtonProps={{ disabled: !validName || duplicate || !draft.ids.length }}
+          okButtonProps={{ disabled: !canSave }}
           cancelButtonProps={{ disabled: busy }}
           mask={{ closable: !busy }}
           keyboard={!busy}
@@ -360,77 +388,90 @@ export default function Subscriptions({
               </Typography.Text>
             )}
             <div className="sn-grant-heading">
-              <strong>分配节点</strong>
-              <Space>
+              <strong>订阅范围</strong>
+              {!automatic && (
                 <Typography.Text type="secondary">
-                  已选 {draft.ids.length} / {nodes.length}
+                  已选 {selectedIds.length} / {nodes.length}
                 </Typography.Text>
-                <Button
-                  type="link"
-                  size="small"
-                  disabled={busy || !nodes.length}
-                  onClick={() =>
-                    setDraft({
-                      ...draft,
-                      ids: selectedAll ? [] : nodes.map((node) => node.node_id),
-                    })
-                  }
-                >
-                  {selectedAll ? '取消全选' : '全选'}
-                  {matches.length !== nodes.length && '（全部 ' + nodes.length + ' 个节点）'}
-                </Button>
-              </Space>
-            </div>
-            {nodes.length > 6 && (
-              <Input
-                allowClear
-                prefix={<SearchOutlined aria-hidden />}
-                aria-label="筛选可分配节点"
-                placeholder="搜索节点、国家或协议"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            )}
-            <div role="group" aria-label="分配节点" className="sn-grant-choices">
-              {matches.map((node) => {
-                const id = node.node_id;
-                return (
-                  <Checkbox
-                    key={id}
-                    checked={draft.ids.includes(id)}
-                    disabled={busy}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        ids: e.target.checked
-                          ? [...draft.ids, id]
-                          : draft.ids.filter((n) => n !== id),
-                      })
-                    }
-                  >
-                    <NodeLabel node={node} />
-                    {node.health !== 'ready' && <Tag>{status(node)}</Tag>}
-                  </Checkbox>
-                );
-              })}
-              {!matches.length && (
-                <Typography.Text type="secondary">没有匹配的节点</Typography.Text>
               )}
             </div>
-            {selectedAll && (!draft.grant || draft.grant.Scope === 'selected') && (
+            <Radio.Group
+              aria-label="订阅范围"
+              block
+              optionType="button"
+              buttonStyle="solid"
+              value={draft.scope}
+              options={[
+                { label: '全部节点', value: 'all_nodes' },
+                { label: '指定节点', value: 'selected' },
+              ]}
+              disabled={busy}
+              onChange={(e) => {
+                setQuery('');
+                setDraft({ ...draft, scope: e.target.value });
+              }}
+            />
+            {automatic ? (
               <Typography.Text type="secondary">
-                已选择当前全部节点。以后新增的节点需在「编辑」中勾选。
+                当前和以后新增的节点都会自动加入，包括服务器直连。
               </Typography.Text>
+            ) : !nodes.length ? (
+              <Typography.Text type="secondary">
+                暂无节点，请先到「新建中转」创建节点。
+              </Typography.Text>
+            ) : (
+              <>
+                {nodes.length > 6 && (
+                  <Input
+                    allowClear
+                    prefix={<SearchOutlined aria-hidden />}
+                    aria-label="筛选可分配节点"
+                    placeholder="搜索节点、国家或协议"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                  />
+                )}
+                <div role="group" aria-label="分配节点" className="sn-grant-choices">
+                  {matches.map((node) => {
+                    const id = node.node_id;
+                    return (
+                      <Checkbox
+                        key={id}
+                        checked={selected.has(id)}
+                        disabled={busy}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            ids: e.target.checked
+                              ? [...draft.ids, id]
+                              : draft.ids.filter((n) => n !== id),
+                          })
+                        }
+                      >
+                        <NodeLabel node={node} />
+                        {node.health !== 'ready' && <Tag>{status(node)}</Tag>}
+                      </Checkbox>
+                    );
+                  })}
+                  {!matches.length && (
+                    <Typography.Text type="secondary">没有匹配的节点</Typography.Text>
+                  )}
+                </div>
+                {selectedIds.length === nodes.length && (
+                  <Typography.Text type="secondary">
+                    仅同步当前勾选的节点。要自动加入新增节点，请选择「全部节点」。
+                  </Typography.Text>
+                )}
+                {!selectedIds.length && (
+                  <Typography.Text type="secondary">请至少勾选一个节点。</Typography.Text>
+                )}
+              </>
             )}
             {draft.grant && legacy(draft.grant) && (
               <Alert
                 type="warning"
                 showIcon
-                title={
-                  draft.grant.Scope === 'selected'
-                    ? '旧版凭据说明'
-                    : '保存后只同步勾选的节点，新增节点需手动勾选。'
-                }
+                title="旧版凭据说明"
                 description={
                   <>
                     {draft.grant.Scope === 'server' &&
@@ -440,25 +481,21 @@ export default function Subscriptions({
                 }
               />
             )}
-            {!draft.ids.length ? (
-              <Typography.Text type="secondary">请至少勾选一个节点。</Typography.Text>
-            ) : (
-              removed.length > 0 && (
-                <Alert
-                  type="warning"
-                  showIcon
-                  title={'保存后将取消分配 ' + removed.length + ' 个节点'}
-                  description={
-                    draft.grant?.Scope === 'server'
-                      ? notEditable
-                        ? '其中 ' +
-                          notEditable +
-                          ' 个节点属于其他账号，无法在此勾选，下次同步时将移除。'
-                        : '原订阅中未勾选的节点将在下次同步时移除。'
-                      : '此订阅在这些节点上的连接会立即断开，其他订阅不受影响。'
-                  }
-                />
-              )
+            {(automatic || selectedIds.length > 0) && removed.length > 0 && (
+              <Alert
+                type="warning"
+                showIcon
+                title={'保存后将取消分配 ' + removed.length + ' 个节点'}
+                description={
+                  draft.grant?.Scope === 'server'
+                    ? notEditable
+                      ? '其中 ' +
+                        notEditable +
+                        ' 个节点属于其他账号，无法在此勾选，下次同步时将移除。'
+                      : '原订阅中未勾选的节点将在下次同步时移除。'
+                    : '此订阅在这些节点上的连接会立即断开，其他订阅不受影响。'
+                }
+              />
             )}
           </div>
         </Modal>

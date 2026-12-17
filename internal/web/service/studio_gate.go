@@ -40,6 +40,15 @@ func (g *studioGate) retire() {
 	g.setBlocked(true)
 }
 
+func retireStudioNodeLocked(id string) {
+	manualProbes.Delete(id)
+	cutAccess(func(k accessKey) bool { return k.node != id })
+	if g := gates[id]; g != nil {
+		g.retire()
+		delete(gates, id)
+	}
+}
+
 func setStudioNodeDisabledLocked(id string, disabled bool) {
 	if g := gates[id]; g != nil {
 		g.mu.Lock()

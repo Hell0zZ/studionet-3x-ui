@@ -753,11 +753,6 @@ func studioAdmin(c *gin.Context) {
 		jsonObj(c, nil, errors.New("无效请求"))
 		return
 	}
-	if req.Action == "create" && req.Scope != "selected" {
-		jsonObj(c, nil, errors.New("请选择要分配的节点"))
-		return
-	}
-
 	if req.Action == "delete" && service.StudioBackup() != nil {
 		jsonObj(c, nil, errors.New("备份失败，未删除"))
 		return

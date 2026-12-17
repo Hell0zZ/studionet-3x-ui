@@ -60,6 +60,7 @@ it('creates overlapping subscriptions from a single list and preserves unsaved s
   fireEvent.change(screen.getByLabelText('本服务器名称'), { target: { value: '未保存的名称' } });
   click(screen.getByText('创建订阅'));
   const editor = within(await screen.findByRole('dialog'));
+  click(editor.getByRole('radio', { name: '指定节点' }));
   expect(editor.getAllByRole('checkbox')).toHaveLength(5);
   expect(editor.queryByText(/仅管理员/)).toBeNull();
   fireEvent.change(editor.getByLabelText('订阅名称'), { target: { value: ' 张三 ' } });
@@ -94,44 +95,142 @@ it('creates overlapping subscriptions from a single list and preserves unsaved s
   expect(post).toHaveBeenCalledTimes(2);
 });
 
-it('can select and clear the full inventory while filtering, then saves an explicit node list', async () => {
+const full = { ...a, Name: '自用', Scope: 'all_nodes', Filter: '' };
+
+it('creates a subscription before any nodes exist and includes new nodes on refresh', async () => {
+  const empty = { ...main, Nodes: [], Grants: [], PreviewNodes: [] };
+  const direct = { ...nodes[0], name: '直连6', node_id: 'node-6', type: 'server_direct' };
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(new Msg(true, '', empty))
+    .mockResolvedValueOnce(new Msg(true, '', { ...empty, Grants: [full], Token: 'mock-all' }))
+    .mockResolvedValueOnce(
+      new Msg(true, '', { ...main, Nodes: [...nodes, direct], Grants: [full] }),
+    );
+  subscriptions();
+  click(await screen.findByRole('button', { name: '创建订阅' }));
+  const editor = within(await screen.findByRole('dialog'));
+  expect(editor.getByRole('radio', { name: '全部节点', checked: true })).toBeTruthy();
+  expect(editor.queryByRole('checkbox')).toBeNull();
+  expect(editor.getByText(/新增的节点都会自动加入，包括服务器直连/)).toBeTruthy();
+  fireEvent.change(editor.getByLabelText('订阅名称'), { target: { value: '自用' } });
+  click(editor.getByText('确认创建'));
+  await screen.findByDisplayValue(/#token=mock-all$/);
+  expect(post).toHaveBeenLastCalledWith(
+    path,
+    { Action: 'create', Scope: 'all_nodes', Name: '自用', Filter: '' },
+    { silent: true },
+  );
+  expect(row('自用').getByText('0 个节点')).toBeTruthy();
+  expect(row('自用').queryByText(/重新分配/)).toBeNull();
+  click(screen.getByRole('button', { name: /Close|关.*闭/ }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  click(screen.getByRole('button', { name: /刷\s*新/ }));
+  await row('自用').findByText('6 个节点');
+  expect(row('自用').getByText(/全部节点.*自动加入/)).toBeTruthy();
+  expect(row('自用').getByText(/直连6/)).toBeTruthy();
+  expect(row('自用').getByText(/线路3 · SS/)).toBeTruthy();
+  expect(row('自用').queryByText(/仅管理员/)).toBeNull();
+  expect(post.mock.calls.map((c) => c[1])).toEqual([
+    { Action: 'server' },
+    { Action: 'create', Scope: 'all_nodes', Name: '自用', Filter: '' },
+    { Action: 'server' },
+  ]);
+});
+
+it('switches a filtered selection to all nodes without sending stale or hidden ids', async () => {
   const inventory = [
     ...nodes,
     { ...nodes[0], name: '线路6', node_id: 'node-6', health: 'disabled' },
     { ...nodes[0], name: '直连7', node_id: 'node-7', type: 'server_direct' },
   ];
-  const all = { ...a, Name: '自用', Filter: inventory.map((n) => n.node_id).join(',') };
   const post = vi
     .spyOn(HttpUtil, 'post')
     .mockResolvedValueOnce(new Msg(true, '', { ...main, Nodes: inventory, Grants: [] }))
     .mockResolvedValueOnce(
-      new Msg(true, '', { Nodes: inventory, Grants: [all], Token: 'mock-all' }),
+      new Msg(true, '', { Nodes: inventory, Grants: [full], Token: 'mock-all' }),
     );
   subscriptions();
   click(await screen.findByRole('button', { name: '创建订阅' }));
   const editor = within(await screen.findByRole('dialog'));
   fireEvent.change(editor.getByLabelText('订阅名称'), { target: { value: '自用' } });
+  expect(editor.queryByLabelText('筛选可分配节点')).toBeNull();
+  click(editor.getByRole('radio', { name: '指定节点' }));
+  expect(editor.getByText('确认创建').closest('button')?.disabled).toBe(true);
   fireEvent.change(editor.getByLabelText('筛选可分配节点'), { target: { value: 'ss' } });
   expect(editor.getAllByRole('checkbox')).toHaveLength(1);
-  click(editor.getByRole('button', { name: /全选.*7/ }));
-  expect(editor.getByText('已选 7 / 7')).toBeTruthy();
-  click(editor.getByRole('button', { name: /取消全选/ }));
-  expect(editor.getByText('已选 0 / 7')).toBeTruthy();
-  expect(editor.getByText('确认创建').closest('button')?.disabled).toBe(true);
-  fireEvent.change(editor.getByLabelText('筛选可分配节点'), { target: { value: '' } });
-  click(editor.getByRole('button', { name: /^全\s*选$/ }));
-  expect(editor.getAllByRole('checkbox', { checked: true })).toHaveLength(7);
+  click(editor.getByRole('checkbox', { name: /线路3/ }));
+  expect(editor.getByText('已选 1 / 7')).toBeTruthy();
+  click(editor.getByRole('radio', { name: '全部节点' }));
+  expect(editor.queryByRole('checkbox')).toBeNull();
   click(editor.getByText('确认创建'));
   await screen.findByDisplayValue(/#token=mock-all$/);
   expect(post).toHaveBeenLastCalledWith(
     path,
-    { Action: 'create', Scope: 'selected', Name: '自用', Filter: all.Filter },
+    { Action: 'create', Scope: 'all_nodes', Name: '自用', Filter: '' },
     { silent: true },
   );
 });
 
+it('narrows an automatic subscription and warns only for the nodes being removed', async () => {
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(new Msg(true, '', { ...main, Grants: [full] }))
+    .mockResolvedValueOnce(
+      new Msg(true, '', { Nodes: nodes, Grants: [{ ...a, Name: full.Name }] }),
+    );
+  subscriptions();
+  await screen.findByText('自用');
+  click(row('自用').getByRole('button', { name: /编\s*辑/ }));
+  const editor = within(await screen.findByRole('dialog'));
+  expect(editor.getByRole('radio', { name: '全部节点', checked: true })).toBeTruthy();
+  expect(editor.queryByText(/旧版凭据说明/)).toBeNull();
+  click(editor.getByRole('radio', { name: '指定节点' }));
+  expect(editor.getAllByRole('checkbox', { checked: true })).toHaveLength(5);
+  click(editor.getByRole('checkbox', { name: /线路4/ }));
+  click(editor.getByRole('checkbox', { name: /线路5/ }));
+  expect(editor.getByText(/取消分配 2 个节点/)).toBeTruthy();
+  click(editor.getByRole('radio', { name: '全部节点' }));
+  expect(editor.queryByText(/取消分配/)).toBeNull();
+  click(editor.getByRole('radio', { name: '指定节点' }));
+  expect(editor.getByText('已选 3 / 5')).toBeTruthy();
+  click(editor.getByText('保存修改'));
+  await row('自用').findByText('指定节点');
+  expect(post).toHaveBeenLastCalledWith(
+    path,
+    { Action: 'assign', ID: full.ID, Scope: 'selected', Name: full.Name, Filter: a.Filter },
+    { silent: true },
+  );
+});
+
+it('does not expand a fixed list covering all existing nodes until the scope is changed', async () => {
+  const fixed = { ...full, Scope: 'selected', Filter: nodes.map((n) => n.node_id).join(',') };
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(new Msg(true, '', { ...main, Grants: [fixed] }))
+    .mockResolvedValueOnce(new Msg(true, '', { Nodes: nodes, Grants: [full] }));
+  subscriptions();
+  await screen.findByText('自用');
+  click(row('自用').getByRole('button', { name: /编\s*辑/ }));
+  const editor = within(await screen.findByRole('dialog'));
+  expect(editor.getByRole('radio', { name: '指定节点', checked: true })).toBeTruthy();
+  expect(editor.getAllByRole('checkbox', { checked: true })).toHaveLength(5);
+  expect(editor.getByText(/仅同步当前勾选/)).toBeTruthy();
+  click(editor.getByRole('radio', { name: '全部节点' }));
+  click(editor.getByText('保存修改'));
+  await row('自用').findByText(/全部节点.*自动加入/);
+  expect(post).toHaveBeenLastCalledWith(
+    path,
+    { Action: 'assign', ID: fixed.ID, Scope: 'all_nodes', Name: fixed.Name, Filter: '' },
+    { silent: true },
+  );
+  click(row('自用').getByRole('button', { name: /停\s*用/ }));
+  expect(await screen.findByText(/此订阅的连接会立即断开/)).toBeTruthy();
+  expect(screen.queryByText(/原节点凭据仍可能有效/)).toBeNull();
+});
+
 it('lists the existing full feed alongside other subscriptions, and only migrates it on save', async () => {
-  const edited = { ...a, ID: 'main', Name: '自用', Filter: 'node-1,node-2,node-3,node-4,node-5' };
+  const edited = { ...full, ID: 'main' };
   const post = vi
     .spyOn(HttpUtil, 'post')
     .mockResolvedValueOnce(new Msg(true, '', main))
@@ -154,17 +253,16 @@ it('lists the existing full feed alongside other subscriptions, and only migrate
   expect(editor.getByText(/原订阅链接不变/)).toBeTruthy();
   expect(editor.getByText(/1 个节点属于其他账号/)).toBeTruthy();
   expect(editor.getByText(/原节点凭据仍可能有效/)).toBeTruthy();
-  expect(editor.getAllByRole('checkbox', { checked: true })).toHaveLength(5);
+  expect(editor.getByRole('radio', { name: '全部节点', checked: true })).toBeTruthy();
+  expect(editor.queryByRole('checkbox')).toBeNull();
   expect(editor.queryByText(/仅管理员/)).toBeNull();
-  click(editor.getByRole('button', { name: '取消全选' }));
-  click(editor.getByRole('button', { name: /^全\s*选$/ }));
   fireEvent.change(editor.getByLabelText('订阅名称'), { target: { value: '自用' } });
   expect(post).toHaveBeenCalledTimes(2);
   click(editor.getByText('保存修改'));
   await screen.findByText('自用');
   expect(post).toHaveBeenLastCalledWith(
     path,
-    { Action: 'assign', ID: 'main', Name: '自用', Filter: edited.Filter },
+    { Action: 'assign', ID: 'main', Name: '自用', Scope: 'all_nodes', Filter: '' },
     { silent: true },
   );
   expect(row('自用').queryByText(/仅管理员/)).toBeNull();
@@ -210,6 +308,7 @@ it('submits rename and node changes together, warns about disconnects and keeps 
     path,
     {
       Action: 'assign',
+      Scope: 'selected',
       ID: a.ID,
       Name: edited.Name,
       Filter: edited.Filter,

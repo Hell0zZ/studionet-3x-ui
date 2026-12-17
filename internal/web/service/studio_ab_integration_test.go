@@ -46,40 +46,7 @@ func newABFixture(t *testing.T, protocol string) (*abFixture, studioView) {
 		t.Fatal(err)
 	}
 	for i := 1; i <= 5; i++ {
-		marker := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			fmt.Fprintf(w, "%d:%s", i, r.URL.Path)
-		}))
-		t.Cleanup(marker.Close)
-		if i == 1 {
-			f.trust = marker.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
-			f.trust.ServerName = "127.0.0.1"
-			if protocol == "ss" {
-				// Xray may drain up to 3383 bytes on an invalid SS password.
-				// Pad the ClientHello so rejection is observable without a timeout.
-				f.trust.NextProtos = []string{"http/1.1"}
-				for k := range 18 {
-					f.trust.NextProtos = append(f.trust.NextProtos, fmt.Sprintf("test-%0200d", k))
-				}
-			}
-		}
-		req := sampleRelay(i)
-		req.Host, req.Port = "127.0.0.1", freeLoopbackPort(t)
-		req.Inbound = "vless"
-		if protocol == "ss" {
-			req.Inbound = "shadowsocks"
-		}
-		mock := &xray.Config{
-			LogConfig: []byte(`{"loglevel":"none"}`),
-			InboundConfigs: []xray.InboundConfig{{
-				Tag: "mock", Protocol: "socks", Listen: mustJSON(t, req.Host), Port: req.Port,
-				Settings: mustJSON(t, map[string]any{"auth": "password", "accounts": []relayAccount{{User: req.Username, Pass: req.Password}}}),
-			}},
-			OutboundConfigs: mustJSON(t, []any{map[string]any{"tag": "fixture", "protocol": "freedom", "settings": map[string]string{"redirect": marker.Listener.Addr().String()}}}),
-		}
-		startIsolationInstance(t, mock)
-		if _, err := req.Create(1, nil); err != nil {
-			t.Fatal(err)
-		}
+		f.addNode(i)
 	}
 	server := legacyStudioGrant(t, "server", "main", "", "127.0.0.1")
 	f.nodes = server.Nodes
@@ -87,6 +54,46 @@ func newABFixture(t *testing.T, protocol string) (*abFixture, studioView) {
 		t.Fatal("expected five relay nodes")
 	}
 	return f, server
+}
+
+func (f *abFixture) addNode(i int) {
+	t := f.t
+	t.Helper()
+
+	marker := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "%d:%s", i, r.URL.Path)
+	}))
+	t.Cleanup(marker.Close)
+	if i == 1 {
+		f.trust = marker.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+		f.trust.ServerName = "127.0.0.1"
+		if f.protocol == "ss" {
+			// Xray may drain up to 3383 bytes on an invalid SS password.
+			// Pad the ClientHello so rejection is observable without a timeout.
+			f.trust.NextProtos = []string{"http/1.1"}
+			for k := range 18 {
+				f.trust.NextProtos = append(f.trust.NextProtos, fmt.Sprintf("test-%0200d", k))
+			}
+		}
+	}
+	req := sampleRelay(i)
+	req.Host, req.Port = "127.0.0.1", freeLoopbackPort(t)
+	req.Inbound = "vless"
+	if f.protocol == "ss" {
+		req.Inbound = "shadowsocks"
+	}
+	mock := &xray.Config{
+		LogConfig: []byte(`{"loglevel":"none"}`),
+		InboundConfigs: []xray.InboundConfig{{
+			Tag: "mock", Protocol: "socks", Listen: mustJSON(t, req.Host), Port: req.Port,
+			Settings: mustJSON(t, map[string]any{"auth": "password", "accounts": []relayAccount{{User: req.Username, Pass: req.Password}}}),
+		}},
+		OutboundConfigs: mustJSON(t, []any{map[string]any{"tag": "fixture", "protocol": "freedom", "settings": map[string]string{"redirect": marker.Listener.Addr().String()}}}),
+	}
+	startIsolationInstance(t, mock)
+	if _, err := req.Create(1, nil); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (f *abFixture) start() {
@@ -462,6 +469,62 @@ func TestStudioABIsolation(t *testing.T) {
 			f.rejectToken(server.Token)
 			f.reject(converted)
 			unaffected()
+		})
+	}
+}
+
+// The same five nodes were available at issue time. Only the explicit
+// all_nodes grant may acquire the sixth node without an edit.
+func TestStudioAutomaticSubscriptionIsolation(t *testing.T) {
+	for _, protocol := range []string{"vless", "ss"} {
+		t.Run(protocol, func(t *testing.T) {
+			f, server := newABFixture(t, protocol)
+			_, fixed := f.create("Fixed", 1, 2, 3, 4, 5)
+			auto := studioRequest(t, StudioRequest{Action: "create", Name: "Automatic", Scope: "all_nodes"})
+			var id string
+			for _, g := range auto.Grants {
+				if g.Name == "Automatic" {
+					id = g.ID
+				}
+			}
+			if id == "" || auto.Token == "" {
+				t.Fatal("missing automatic subscription")
+			}
+			f.addNode(6)
+			f.nodes = studioRequest(t, StudioRequest{Action: "server"}).Nodes
+			f.start()
+			a := f.feed(auto.Token, 1, 2, 3, 4, 5, 6)
+			b := f.feed(fixed, 1, 2, 3, 4, 5)
+			main := f.feed(server.Token, 1, 2, 3, 4, 5, 6)
+			original := f.open(main[6], 6)
+			shared := f.open(b[3], 3)
+			kept, added := f.open(a[3], 3), f.open(a[6], 6)
+			f.rejectCrossPort(a[6], main[6])
+
+			// Narrow the scope in place. Retained credentials and existing
+			// streams must continue to work, including the other subscriber's.
+			start := time.Now()
+			studioRequest(t, StudioRequest{Action: "assign", Name: "Automatic", ID: id, Scope: "selected", Filter: f.filter(3)})
+			abDisconnected(t, "narrow automatic grant", start, added)
+			f.reject(a[6])
+			if f.feed(auto.Token, 3)[3] != a[3] {
+				t.Fatal("retained credentials changed")
+			}
+			original.check(t)
+			shared.check(t)
+			kept.check(t)
+
+			studioRequest(t, StudioRequest{Action: "assign", Name: "Automatic", ID: id, Scope: "all_nodes"})
+			next := f.feed(auto.Token, 1, 2, 3, 4, 5, 6)
+			f.rejectCrossPort(a[6], next[6])
+			added = f.open(next[6], 6)
+			start = time.Now()
+			studioRequest(t, StudioRequest{Action: "disable", ID: id})
+			abDisconnected(t, "disable automatic grant", start, kept, added)
+			f.rejectToken(auto.Token)
+			f.reject(next[6])
+			original.check(t)
+			shared.check(t)
 		})
 	}
 }

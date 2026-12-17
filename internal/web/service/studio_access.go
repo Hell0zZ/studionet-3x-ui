@@ -199,9 +199,25 @@ func (p *accessPlan) stage(db *gorm.DB, a model.StudioAccess, owner int) error {
 	return nil
 }
 
-func allocateAccess(db *gorm.DB, g model.StudioGrant, n studioItem) (model.StudioAccess, error) {
-	a := model.StudioAccess{GrantID: g.ID, Node: n.ID}
-	switch n.inbound {
+// Reserve ports in the same transaction as the new node, so they are
+// visible before the first sync. Only enabled grants start listeners when
+// the core applies the new configuration.
+func allocateAutomaticAccess(db *gorm.DB, in model.Inbound, node string) error {
+	var ids []string
+	if err := db.Model(&model.StudioGrant{}).Where("owner = ? AND scope = ?", in.UserId, "all_nodes").Pluck("id", &ids).Error; err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, err := allocateAccess(db, id, node, in.Protocol); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func allocateAccess(db *gorm.DB, grantID, node string, protocol model.Protocol) (model.StudioAccess, error) {
+	a := model.StudioAccess{GrantID: grantID, Node: node}
+	switch protocol {
 	case model.VLESS:
 		a.Secret = uuid.NewString()
 		var sid [8]byte
@@ -218,7 +234,7 @@ func allocateAccess(db *gorm.DB, g model.StudioGrant, n studioItem) (model.Studi
 			return a, errStudio
 		}
 		a.Port = l.Addr().(*net.TCPAddr).Port
-		conflict, err := checkPortConflictTx(db, &model.Inbound{Protocol: n.inbound, Port: a.Port}, 0)
+		conflict, err := checkPortConflictTx(db, &model.Inbound{Protocol: protocol, Port: a.Port}, 0)
 		l.Close()
 		if err != nil {
 			return a, err
@@ -281,7 +297,7 @@ func (p *accessPlan) reconcile(db *gorm.DB, g model.StudioGrant, nodes []studioI
 		}
 	}
 	for _, n := range desired {
-		a, err := allocateAccess(db, g, n)
+		a, err := allocateAccess(db, g.ID, n.ID, n.inbound)
 		if err != nil {
 			return err
 		}
