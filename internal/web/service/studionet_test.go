@@ -70,7 +70,7 @@ func TestStudioLifecycle(t *testing.T) {
 		t.Fatal(e)
 	}
 	stop()
-	v = studioRequest(t, StudioRequest{Action: "create", Name: "router", Scope: "all"})
+	v = legacyStudioGrant(t, "all", "router", "", v.Entry)
 	token, id := v.Token, v.Grants[0].ID
 	if !v.Grants[0].CanCopy || studioRequest(t, StudioRequest{Action: "link", ID: id}).Token != token {
 		t.Fatal("link changed")
@@ -88,7 +88,7 @@ func TestStudioLifecycle(t *testing.T) {
 	if a := snapshotRows(t, token); len(a) != 1 || a[0].Connection["uuid"] == nil || a[0].Connection["uuid"] == c.UUID {
 		t.Fatal("ready missing", a[0].Health)
 	}
-	country := studioRequest(t, StudioRequest{Action: "create", Name: "country", Scope: "country", Filter: "MY"})
+	country := legacyStudioGrant(t, "country", "country", "MY", v.Entry)
 	selected := studioRequest(t, StudioRequest{Action: "create", Name: "direct", Scope: "selected", Filter: v.Nodes[1].ID})
 	if len(snapshotRows(t, country.Token)) != 1 || snapshotRows(t, selected.Token)[0].Kind != "server_direct" {
 		t.Fatal("scope")
@@ -145,7 +145,7 @@ func TestStudioFifty(t *testing.T) {
 		}
 	}
 	v := studioRequest(t, StudioRequest{Action: "entry", Entry: "edge.example.org"})
-	g := studioRequest(t, StudioRequest{Action: "create", Name: "test", Scope: "all"})
+	g := studioSelectAll(t)
 	for i, n := range v.Nodes {
 		if i != 3 {
 			mockReady(t, n)
@@ -204,7 +204,7 @@ func TestStudioRecovery(t *testing.T) {
 		t.Fatal(e)
 	}
 	v := studioRequest(t, StudioRequest{Action: "entry", Entry: "edge.example.org"})
-	g := studioRequest(t, StudioRequest{Action: "create", Scope: "all", Name: "test"})
+	g := studioSelectAll(t)
 	if e := StudioBackup(); e != nil {
 		t.Fatal(e)
 	}
@@ -393,8 +393,8 @@ func TestStudioLegacyLink(t *testing.T) {
 func TestStudioAllNodes(t *testing.T) {
 	setupBulkDB(t)
 	studioRequest(t, StudioRequest{Action: "entry", Entry: "edge.example.org"})
-	g := studioRequest(t, StudioRequest{Action: "create", Name: "new", Scope: "all_nodes"})
-	old := studioRequest(t, StudioRequest{Action: "create", Name: "old", Scope: "all"})
+	g := legacyStudioGrant(t, "all_nodes", "new", "", "edge.example.org")
+	old := legacyStudioGrant(t, "all", "old", "", "edge.example.org")
 	for _, r := range []RelayRequest{sampleRelay(1), {Protocol: "direct"}, sampleRelay(2)} {
 		if _, err := r.Create(1, nil); err != nil {
 			t.Fatal(err)
@@ -413,7 +413,7 @@ func TestStudioServerName(t *testing.T) {
 		}
 	}
 	r := StudioRequest{Action: "saveServer", Name: "香港服务器01", Entry: "edge.example.org"}
-	v := studioRequest(t, r)
+	v := legacyStudioGrant(t, "server", r.Name, "", r.Entry)
 	if _, e := StudioAdmin(2, r); e == nil {
 		t.Fatal("non-owner")
 	}
@@ -428,7 +428,7 @@ func TestStudioServerName(t *testing.T) {
 	}
 	r.Name = "香港服务器02"
 	u := studioRequest(t, r)
-	if u.Token != v.Token || u.Server != v.Server || len(u.Grants) != 1 || studioRequest(t, StudioRequest{Action: "server"}).Token != v.Token {
+	if u.Token != "" || u.Server != v.Server || len(u.Grants) != 1 || u.Grants[0].Name != v.ServerName || studioRequest(t, StudioRequest{Action: "link", ID: v.Server}).Token != v.Token {
 		t.Fatal("identity changed")
 	}
 	second, e := StudioSnapshot(v.Token, true)
@@ -438,9 +438,6 @@ func TestStudioServerName(t *testing.T) {
 	b := second.(map[string]any)
 	if b["server_name"] != r.Name || a["revision"] == b["revision"] || b["nodes"].([]studioRow)[0].ID != nodes[0].ID {
 		t.Fatal("rename failed")
-	}
-	if _, err := StudioAdmin(1, StudioRequest{Action: "revoke", ID: v.Server}); err == nil {
-		t.Fatal("shared subscription deleted")
 	}
 	rotated := studioRequest(t, StudioRequest{Action: "rotate", ID: v.Server})
 	if _, err := StudioSnapshot(v.Token, true); err != ErrStudioAuth {
@@ -483,7 +480,7 @@ func TestStudioExitCountries(t *testing.T) {
 		}
 		studioRequest(t, StudioRequest{Action: "policy", Country: cc, Provider: want[cc], Strict: true})
 	}
-	g := studioRequest(t, StudioRequest{Action: "saveServer", Name: "demo", Entry: "edge.example.org"})
+	g := studioSelectAll(t)
 	rows := snapshotRows(t, g.Token)
 	if len(rows) != 3 {
 		t.Fatal(len(rows))
@@ -509,7 +506,7 @@ func TestStudioSubscriptionNameAndCountrySync(t *testing.T) {
 	if _, err := r.Create(1, nil); err != nil {
 		t.Fatal(err)
 	}
-	g := studioRequest(t, StudioRequest{Action: "saveServer", Name: "demo", Entry: "edge.example.org"})
+	g := studioSelectAll(t)
 	type node struct {
 		ID         string          `json:"node_id"`
 		Name       string          `json:"name"`

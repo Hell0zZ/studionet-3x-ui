@@ -808,8 +808,8 @@ export default function RelayManager({
             <Alert
               showIcon
               type="warning"
-              title="这是管理员的节点凭据"
-              description="停用个人订阅后，此链接仍可使用。要分给别人，请在「订阅管理」创建个人订阅。"
+              title="此链接可直接连接节点"
+              description="停用或删除订阅无法收回此链接。如需单独管理使用权限，请到「订阅管理」创建订阅。"
             />
             <QRCode type="svg" size={220} color="#111" bgColor="#fff" value={selected.link} />
             <CopyLink {...selected} />

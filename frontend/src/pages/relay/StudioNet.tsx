@@ -1,6 +1,6 @@
 import { countries } from './countries';
 import type { IPQuality } from './RoyalQuality';
-import CountrySelect, { CountryLabel } from './CountrySelect';
+import CountrySelect from './CountrySelect';
 import { publicEntry, subscriptionURL } from './address';
 import {
   useEffect,
@@ -11,29 +11,10 @@ import {
   type Ref,
   type RefObject,
 } from 'react';
-import {
-  Alert,
-  Button,
-  Card,
-  Input,
-  Modal,
-  Popconfirm,
-  Select,
-  Space,
-  Tag,
-  Typography,
-} from 'antd';
-import {
-  ApiOutlined,
-  ReloadOutlined,
-  CopyOutlined,
-  CheckOutlined,
-  SettingOutlined,
-  LockOutlined,
-} from '@ant-design/icons';
+import { Alert, Button, Card, Input, Modal, Popconfirm, Select, Space, Typography } from 'antd';
+import { ApiOutlined, ReloadOutlined } from '@ant-design/icons';
 import { HttpUtil } from '@/utils';
-import { copyLink } from './CopyLink';
-import PersonalSubscriptions, { type Grant, type GrantFeedback } from './PersonalSubscriptions';
+import Subscriptions, { type Grant, type GrantFeedback } from './Subscriptions';
 
 type DNS = { provider: string; strict: boolean };
 export type NodeInfo = {
@@ -68,7 +49,6 @@ type View = {
   Entry: string;
   Server: string;
   Running: boolean;
-  Token: string;
   Nodes: NodeInfo[];
   PreviewNodes?: NodeInfo[];
   Grants: Grant[];
@@ -113,9 +93,7 @@ export default function StudioNet({
   const [line, setLine] = useState<EditableNode>(),
     [country, setCountry] = useState(''),
     [label, setLabel] = useState('');
-  const [advanced, setAdvanced] = useState(false),
-    [editing, setEditing] = useState(false),
-    [copied, setCopied] = useState('');
+  const [editing, setEditing] = useState(false);
   const url = subscriptionURL(view?.PreviewOrigin || location.origin, window.X_UI_BASE_PATH || '/');
   const [detected, setDetected] = useState('');
   async function detect() {
@@ -131,8 +109,7 @@ export default function StudioNet({
       publicEntry(location.hostname.replace(/^\[|\]$/g, ''))
     );
   }
-  // Only the subscription page requests the subscription token. Keep unsaved
-  // name/address edits in memory across relay views, never the token.
+  // Only name and address drafts survive page changes. Fetch links on demand.
   const initialLoad = useEffectEvent(() => run('server', {}, true));
   const started = useRef(false);
   useEffect(() => {
@@ -169,13 +146,11 @@ export default function StudioNet({
     setView(res.obj);
     if (draftRef && !restore) draftRef.current = {};
     setName(draftRef?.current.name ?? res.obj.ServerName ?? '');
-    setCopied('');
     setEntry(draftRef?.current.entry ?? (res.obj.Entry || auto));
     setEditing(draftRef?.current.entry !== undefined);
-    if (Action === 'rotate') setNotice('链接已重置，请复制新链接并更新所有使用它的软路由。');
-    if (Action === 'saveServer' && view?.ServerName && view.ServerName !== res.obj.ServerName)
-      setNotice('名称已保存，订阅链接不变。下次拉取时会返回新名称。');
-    if (!res.obj.Token && res.obj.ServerName && Action !== 'server') await run('server');
+    if (Action === 'saveServer') {
+      setNotice(view?.ServerName ? '设置已保存，软路由下次同步时更新。' : '服务器设置已保存。');
+    }
   }
   useImperativeHandle(ref, () => ({ edit }));
   function edit(n: EditableNode) {
@@ -209,16 +184,10 @@ export default function StudioNet({
       setBusy(false);
     }
   }
-  const link = url && view?.Token ? url + '#token=' + view.Token : '';
-  const preview = view?.PreviewNodes ?? view?.Nodes ?? [];
-  const ready = preview.filter((n) => n.health === 'ready').length;
   const nodeStatus = (n: NodeInfo) =>
     n.health === 'offline' && view?.Running ? '正在应用' : health[n.health] || '不可用';
   const grants = view && (
     <div className="sn-simple">
-      <Typography.Text type="secondary">
-        「StudioNet 手机管理」v1.0.9 及以上版本可同步 VLESS 和 SS 节点，旧版只同步 VLESS。
-      </Typography.Text>
       <div className="sn-box">
         <label htmlFor="sn-name">
           <strong>本服务器名称</strong>
@@ -226,6 +195,7 @@ export default function StudioNet({
         <div className="sn-row">
           <Input
             id="sn-name"
+            disabled={busy}
             value={name}
             maxLength={64}
             placeholder="例如 香港服务器01"
@@ -241,14 +211,20 @@ export default function StudioNet({
               loading={busy}
               onClick={() => run('saveServer', { Name: name.trim(), Entry: entry })}
             >
-              {view.ServerName ? '保存名称' : '生成订阅链接'}
+              保存名称
             </Button>
           )}
         </div>
-        {detected && !editing && (
+        {(view.Entry || detected) && !editing && (
           <Typography.Text type="secondary">
-            已识别服务器公网 IP　{detected}{' '}
-            <Button type="link" size="small" onClick={() => setEditing(true)}>
+            {view.Entry ? '公网地址' : '已识别服务器公网 IP'}　{view.Entry || detected}
+            <Button
+              type="link"
+              size="small"
+              aria-label="修改公网地址"
+              disabled={busy}
+              onClick={() => setEditing(true)}
+            >
               修改
             </Button>
           </Typography.Text>
@@ -263,6 +239,7 @@ export default function StudioNet({
             )}
             <Input
               id="sn-host"
+              disabled={busy}
               value={entry}
               placeholder="公网 IP 或域名，不带端口"
               onChange={(e) => {
@@ -277,10 +254,11 @@ export default function StudioNet({
                 disabled={!entry || !name.trim()}
                 onClick={() => run('saveServer', { Name: name.trim(), Entry: entry })}
               >
-                {view.ServerName ? '保存' : '生成订阅链接'}
+                保存设置
               </Button>
               {editing && (
                 <Button
+                  disabled={busy}
                   onClick={() => {
                     if (draftRef) delete draftRef.current.entry;
                     setEntry(view.Entry || detected);
@@ -299,7 +277,8 @@ export default function StudioNet({
           本地演示 · 公网 IP 和订阅链接均为模拟数据
         </Typography.Text>
       )}
-      {view.Token && !url && (
+      {notice && <Alert showIcon type="success" title={notice} />}
+      {view.Entry && !url && (
         <Alert
           type="warning"
           showIcon
@@ -307,127 +286,26 @@ export default function StudioNet({
           description="本机地址仅在当前电脑有效。"
         />
       )}
-      {view.Entry && (
-        <PersonalSubscriptions
-          grants={(view.Grants ?? []).filter((g) => g.Scope === 'selected' && g.ID !== view.Server)}
-          nodes={view.Nodes ?? []}
-          feedback={grantFeedback}
-          setFeedback={setGrantFeedback}
-          url={url}
-          busy={busy}
-          setBusy={(pending) => {
-            if (pending) {
-              setNotice('');
-              setCopied('');
-              setError('');
-            }
-            setBusy(pending);
-          }}
-          status={nodeStatus}
-          onChange={({ Grants, Nodes }) => {
-            // Personal operations return a different token and no server-wide preview.
-            setView({ ...view, Grants, Nodes });
-          }}
-        />
-      )}
-      {link && (
-        <section className="sn-owner" aria-label="管理员自用">
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <strong>
-                <LockOutlined aria-hidden /> 管理员自用 · 全部节点
-              </strong>
-              <Popconfirm
-                title="确认重置管理员链接？"
-                description="原管理员链接将无法拉取订阅，已下载的节点凭据仍可能有效。个人订阅不受影响。"
-                styles={{ root: { maxWidth: 'min(340px, 92vw)' } }}
-                okText="确认重置"
-                cancelText="取消"
-                okButtonProps={{ danger: true }}
-                onConfirm={() => run('rotate', { ID: view.Server })}
-              >
-                <Button
-                  type="text"
-                  size="small"
-                  disabled={busy || editing || name.trim() !== view.ServerName}
-                  icon={<ReloadOutlined aria-hidden />}
-                >
-                  重置链接
-                </Button>
-              </Popconfirm>
-            </div>
-            <Typography.Text>
-              <strong>请勿分发此链接。</strong>给他人使用时请新建个人订阅。
-            </Typography.Text>
-            <div className="sn-row">
-              <Input.Password
-                aria-label="订阅链接"
-                autoComplete="off"
-                value={link}
-                readOnly
-                onFocus={(e) => e.target.select()}
-              />
-              <Button
-                disabled={busy}
-                icon={
-                  copied === 'ok' ? <CheckOutlined aria-hidden /> : <CopyOutlined aria-hidden />
-                }
-                onClick={async () => {
-                  setBusy(true);
-                  setGrantFeedback(undefined);
-                  setCopied((await copyLink(link)) ? 'ok' : 'error');
-                  setBusy(false);
-                }}
-              >
-                {copied === 'ok' ? '已复制' : '复制管理员链接'}
-              </Button>
-            </div>
-          </div>
-          {notice && <Alert showIcon type="success" title={notice} />}
-          {copied === 'error' && (
-            <Typography.Text type="danger">请手动选择并复制链接</Typography.Text>
-          )}
-          <Typography.Text type="secondary">
-            将链接粘贴到软路由的「StudioNet 手机管理」。通常约 30
-            分钟同步一次，修改节点后可在软路由点击「立即同步」。
-          </Typography.Text>
-        </section>
-      )}
-      {view.ServerName && (
-        <div>
-          <strong>
-            {view.ServerName} · {preview.length} 个节点 · {ready} 个可用
-          </strong>
-          <div className="sn-row" style={{ flexWrap: 'wrap' }}>
-            {preview.map((n) => (
-              <Tag key={n.node_id} color={n.health === 'ready' ? 'green' : 'default'}>
-                {n.name} · {n.protocol === 'ss' ? 'SS' : 'VLESS'}
-                {' · '}
-                {n.type === 'server_direct' ? '直连' : <CountryLabel code={n.country} />}
-                {n.health === 'ready' ? '' : ' · ' + nodeStatus(n)}
-              </Tag>
-            ))}
-          </div>
-        </div>
-      )}
-      <div className="sn-bottom">
-        <Button
-          type="text"
-          icon={<SettingOutlined aria-hidden />}
-          disabled={busy}
-          onClick={() => setAdvanced(true)}
-        >
-          高级设置
-        </Button>
-        <Button
-          type="text"
-          loading={busy}
-          icon={<ReloadOutlined aria-hidden />}
-          onClick={() => run()}
-        >
-          刷新
-        </Button>
-      </div>
+      <Subscriptions
+        grants={view.Grants ?? []}
+        serverID={view.Server}
+        configured={!!(view.ServerName && view.Entry)}
+        nodes={view.Nodes ?? []}
+        preview={view.PreviewNodes}
+        feedback={grantFeedback}
+        setFeedback={setGrantFeedback}
+        url={url}
+        busy={busy}
+        setBusy={(pending) => {
+          if (pending) {
+            setNotice('');
+            setError('');
+          }
+          setBusy(pending);
+        }}
+        status={nodeStatus}
+        onChange={(changes) => setView({ ...view, ...changes })}
+      />
     </div>
   );
   if (draftRef) {
@@ -437,8 +315,18 @@ export default function StudioNet({
         title={
           <Space>
             <ApiOutlined aria-hidden />
-            {advanced ? '订阅管理 · 高级设置' : '订阅管理'}
+            订阅管理
           </Space>
+        }
+        extra={
+          <Button
+            type="text"
+            loading={busy}
+            icon={<ReloadOutlined aria-hidden />}
+            onClick={() => run()}
+          >
+            刷新
+          </Button>
         }
       >
         {error && !line && (
@@ -448,43 +336,7 @@ export default function StudioNet({
             action={<Button onClick={() => run()}>重新读取</Button>}
           />
         )}
-        {!advanced ? (
-          view ? (
-            grants
-          ) : busy ? (
-            '正在读取…'
-          ) : null
-        ) : (
-          <>
-            <Space wrap>
-              <Button onClick={() => setAdvanced(false)}>返回订阅管理</Button>
-              <Tag>{view?.Running ? 'Xray 运行中' : 'Xray 未运行'}</Tag>
-              <Typography.Text type="secondary">{view?.Entry}</Typography.Text>
-              <Button
-                onClick={() => {
-                  setEditing(true);
-                  setAdvanced(false);
-                }}
-              >
-                修改公网地址
-              </Button>
-              {view?.Grants?.filter((g) => g.ID !== view.Server && g.Scope !== 'selected').map(
-                (g) => (
-                  <Popconfirm
-                    key={g.ID}
-                    title="确认停用这个旧版订阅？"
-                    onConfirm={() => run('revoke', { ID: g.ID })}
-                  >
-                    <Button danger>移除旧订阅 · {g.Name}</Button>
-                  </Popconfirm>
-                ),
-              )}
-              <Button loading={busy} onClick={() => run()}>
-                刷新
-              </Button>
-            </Space>
-          </>
-        )}
+        {grants ?? (busy ? '正在读取…' : null)}
       </Card>
     );
   }

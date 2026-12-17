@@ -7,9 +7,37 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
+
+// Exercise historical links from existing installations without allowing
+// the current API to issue new implicit or automatically expanding grants.
+func legacyStudioGrant(t *testing.T, scope, name, filter, entry string) studioView {
+	t.Helper()
+	db := studioDB()
+	v := studioRequest(t, StudioRequest{})
+	p, err := getProfile(db, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Entry = entry
+	g := model.StudioGrant{ID: uuid.NewString(), Owner: 1, Scope: scope, Name: name, Filter: filter, Enabled: true}
+	if scope == "server" {
+		g.ID = v.Server
+	}
+	token := p.newLink(&g)
+	if err := db.Create(&g).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := saveProfile(db, 1, p); err != nil {
+		t.Fatal(err)
+	}
+	v = studioRequest(t, StudioRequest{Action: "server"})
+	v.Token = token
+	return v
+}
 
 func studioTestServer(t *testing.T, owners ...int) studioView {
 	t.Helper()
@@ -19,7 +47,7 @@ func studioTestServer(t *testing.T, owners ...int) studioView {
 			t.Fatal(err)
 		}
 	}
-	return studioRequest(t, StudioRequest{Action: "saveServer", Name: "test", Entry: "edge.example.org"})
+	return legacyStudioGrant(t, "server", "test", "", "edge.example.org")
 }
 
 func TestStudioPreviewIncludesAllOwners(t *testing.T) {
@@ -27,6 +55,7 @@ func TestStudioPreviewIncludesAllOwners(t *testing.T) {
 	for _, view := range []studioView{
 		v,
 		studioRequest(t, StudioRequest{Action: "server"}),
+		studioRequest(t, StudioRequest{Action: "saveServer", Name: "new", Entry: v.Entry}),
 		studioRequest(t, StudioRequest{Action: "rotate", ID: v.Server}),
 	} {
 		if len(view.Nodes) != 1 || len(view.PreviewNodes) != 2 || view.PreviewNodes[1].Name != "MY-02" {
@@ -40,7 +69,7 @@ func TestStudioPreviewIncludesAllOwners(t *testing.T) {
 		}
 	}
 	next := studioRequest(t, StudioRequest{Action: "server"})
-	feed, err := StudioSnapshot(next.Token, next.Running)
+	feed, err := StudioSnapshot(studioRequest(t, StudioRequest{Action: "link", ID: v.Server}).Token, next.Running)
 	if err != nil || !reflect.DeepEqual(next.PreviewNodes, feed.(map[string]any)["nodes"]) {
 		t.Fatal("offline feed/preview mismatch")
 	}
@@ -225,7 +254,7 @@ func TestStudioCloneRetainsDNSAndClearsProbes(t *testing.T) {
 	if err := storeObservation(1, n, o); err != nil {
 		t.Fatal(err)
 	}
-	server := studioRequest(t, StudioRequest{Action: "server"})
+	server := studioRequest(t, StudioRequest{Action: "link", ID: v.Server})
 	rows := snapshotRows(t, server.Token)
 	if rows[0].Country != "MY" || rows[0].Observed != "TH" || rows[0].Connection == nil || rows[1].Observed != "" {
 		t.Fatal("resolver measurement overwrote or blocked the configured exit")
@@ -241,7 +270,7 @@ func TestStudioCloneRetainsDNSAndClearsProbes(t *testing.T) {
 	}
 	after := studioRequest(t, StudioRequest{})
 	p, err := getProfile(studioDB(), 1)
-	if err != nil || after.Server == v.Server || after.Entry != "" || len(after.Grants) != 0 || p.LinkKey != "" || len(p.Nonces) > 0 {
+	if err != nil || after.Server == v.Server || after.ServerName != "" || after.Entry != "" || len(after.Grants) != 0 || p.LinkKey != "" || len(p.Nonces) > 0 {
 		t.Fatal("clone retained identity or keys")
 	}
 	if after.Nodes[0].Country != "MY" || after.Nodes[0].DNS != (Policy{"google", true}) || after.Policies["TH"] != (Policy{"quad9", true}) || after.Nodes[1].DNS != (Policy{"cloudflare", false}) {

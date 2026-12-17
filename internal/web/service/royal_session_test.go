@@ -96,7 +96,7 @@ func TestRoyalMeasuredExit(t *testing.T) {
 			if _, err := sampleRelay(2).Create(1, nil); err != nil {
 				t.Fatal(err)
 			}
-			v := studioRequest(t, StudioRequest{Action: "saveServer", Name: "test", Entry: "edge.example.org"})
+			v := studioSelectAll(t)
 			n := v.Nodes[0]
 			action := RoyalAction{Node: n.ID, Current: "ABCD1234"}
 			read := func() studioItem {

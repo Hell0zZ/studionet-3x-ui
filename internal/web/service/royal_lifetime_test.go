@@ -62,7 +62,7 @@ func TestRoyalCountdownPersists(t *testing.T) {
 	if _, e := r.Create(1, nil); e != nil {
 		t.Fatal(e)
 	}
-	v := studioRequest(t, StudioRequest{Action: "saveServer", Name: "test", Entry: "edge.example.org"})
+	v := studioSelectAll(t)
 	n := v.Nodes[0]
 	want := start.Add(15 * time.Minute).UnixMilli()
 	if n.IP != ip || n.RoyalMinutes != 15 || n.RoyalExpiresAt != want || v.ServerTime < start.UnixMilli() || v.ServerTime >= want || n.Checked != "" {

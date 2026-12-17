@@ -82,6 +82,7 @@ type profile struct {
 	QualityDisabled bool `json:",omitempty"`
 	LinkKey         string
 	Nonces          map[string]string
+	ServerName      string `json:",omitempty"`
 	Entry           string
 	Policies        map[string]Policy
 	Lines           map[string]*StudioLine
@@ -448,18 +449,33 @@ func studioRead(db *gorm.DB, owner int, running bool, now time.Time) (studioView
 	if e == nil {
 		e = db.Where("owner = ?", owner).Order("name").Find(&v.Grants).Error
 		for i, g := range v.Grants {
-			if g.ID == v.Server && g.Scope == "server" {
-				v.ServerName = g.Name
+			// Older profiles kept the server name on the shared grant. Preserve
+			// it on the next write, even if that write renames or removes the grant.
+			if p.ServerName == "" && g.ID == v.Server && g.Scope == "server" {
+				p.ServerName = g.Name
 			}
 			t := p.linkToken(g)
 			v.Grants[i].CanCopy = t != "" && digest(t) == g.Digest
 		}
+		v.ServerName = p.ServerName
 		if e == nil {
 			e = grantPorts(db, v.Grants)
 		}
 	}
 	return v, p, e
 }
+
+func (v *studioView) previewLegacyServer(db *gorm.DB) error {
+	for _, g := range v.Grants {
+		if g.ID == v.Server && g.Scope == "server" {
+			var err error
+			v.PreviewNodes, err = studioSubscriptionRows(db, *v, g, studioFeedOptions{includeSS: true})
+			return err
+		}
+	}
+	return nil
+}
+
 func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 	studioLock.Lock()
 	defer studioLock.Unlock()
@@ -489,38 +505,14 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 			if db.Select("id").First(&admin).Error != nil || admin.Id != owner {
 				return errStudio
 			}
-			g = model.StudioGrant{ID: v.Server, Owner: owner, Scope: "server", Enabled: true}
-			for _, existing := range v.Grants {
-				if existing.ID == v.Server {
-					g = existing
-				}
-			}
 			if r.Action == "server" {
-				if v.ServerName != "" {
-					v.Token = p.linkToken(g)
-					if v.Token == "" || digest(v.Token) != g.Digest {
-						return errStudio
-					}
-				}
-				v.PreviewNodes, e = studioSubscriptionRows(db, v, g, studioFeedOptions{includeSS: true})
-				return e
+				return v.previewLegacyServer(db)
 			}
 			r.Name = strings.TrimSpace(r.Name)
 			if !subscriptionName.MatchString(r.Name) || !studioHost(r.Entry) {
 				return errStudio
 			}
-			p.Entry = r.Entry
-			g.Name = r.Name
-			if g.Digest == "" {
-				p.newLink(&g)
-			}
-			token = p.linkToken(g)
-			if token == "" || digest(token) != g.Digest {
-				return errStudio
-			}
-			if e = db.Save(&g).Error; e != nil {
-				return e
-			}
+			p.ServerName, p.Entry = r.Name, r.Entry
 		case "entry":
 			if !studioHost(r.Entry) {
 				return errStudio
@@ -608,35 +600,21 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 					return errStudio
 				}
 				for _, existing := range v.Grants {
-					if existing.Scope != "server" && (r.Action == "create" || existing.ID != r.ID) && strings.EqualFold(existing.Name, r.Name) {
+					if (r.Action == "create" || existing.ID != r.ID) && strings.EqualFold(existing.Name, r.Name) {
 						return errStudio
 					}
 				}
 			}
 			if r.Action == "create" {
-				if p.Entry == "" {
+				if p.Entry == "" || r.Scope != "selected" {
 					return errStudio
 				}
-				switch r.Scope {
-				case "all", "all_nodes":
-					r.Filter = ""
-				case "country":
-					if !countryPattern.MatchString(r.Filter) {
-						return errStudio
-					}
-				case "selected":
-				default:
-					return errStudio
-				}
-				g = model.StudioGrant{ID: uuid.NewString(), Owner: owner, Name: r.Name, Scope: r.Scope, Filter: r.Filter, Enabled: true}
+				g = model.StudioGrant{ID: uuid.NewString(), Owner: owner, Name: r.Name, Enabled: true}
 			} else if db.Where("owner = ? AND id = ?", owner, r.ID).First(&g).Error != nil {
 				return errStudio
 			}
-			if g.Scope == "server" && r.Action != "rotate" && r.Action != "link" {
-				return errStudio
-			}
-			if r.Action == "assign" || r.Action == "create" && g.Scope == "selected" {
-				if g.Scope != "selected" || r.Filter == "" {
+			if r.Action == "assign" || r.Action == "create" {
+				if r.Filter == "" || (r.Scope != "" && r.Scope != "selected") {
 					return errStudio
 				}
 				valid := map[string]bool{}
@@ -649,7 +627,9 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 					}
 					delete(valid, id)
 				}
-				g.Filter = r.Filter
+				// An explicit assignment converts a legacy feed in place. Keep
+				// its token and identity, then stage independent credentials below.
+				g.Scope, g.Filter = "selected", r.Filter
 			}
 			switch r.Action {
 			case "link":
@@ -696,8 +676,8 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 			}
 		}
 		v.Token = token
-		if e == nil && g.Scope == "server" && (r.Action == "saveServer" || r.Action == "rotate") {
-			v.PreviewNodes, e = studioSubscriptionRows(db, v, g, studioFeedOptions{includeSS: true})
+		if e == nil && (r.Action == "saveServer" || g.Scope == "server" && r.Action == "rotate") {
+			return v.previewLegacyServer(db)
 		}
 		return e
 	})
@@ -851,7 +831,9 @@ func StudioSnapshotFor(token string, running bool, protocols string) (any, error
 		}
 		if g.Scope != "server" {
 			v.Server = g.ID
-			v.ServerName += " · " + g.Name
+			if v.ServerName != g.Name {
+				v.ServerName += " · " + g.Name
+			}
 		}
 		b, _ := json.Marshal([]any{v.ServerName, nodes})
 		result = map[string]any{"schema_version": 1, "server_id": v.Server, "server_name": v.ServerName, "generated_at": now, "expires_at": now.Add(30 * time.Minute), "complete": true, "revision": digest(string(b)), "nodes": nodes}

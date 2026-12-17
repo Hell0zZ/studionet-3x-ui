@@ -307,14 +307,10 @@
   gap: 14px;
   padding-top: 6px;
 }
-.sn-simple .sn-row,
-.sn-bottom {
+.sn-simple .sn-row {
   display: flex;
   align-items: center;
   gap: 10px;
-}
-.sn-simple .sn-row {
-  margin-top: 6px;
 }
 .sn-simple .sn-row .ant-input,
 .sn-simple .sn-row .ant-input-affix-wrapper {
@@ -329,19 +325,15 @@
 }
 .sn-box {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
   gap: 10px;
   padding: 18px;
   border: 1px solid #1677ff45;
   border-radius: 10px;
   background: #1677ff0a;
 }
-.sn-simple summary {
-  cursor: pointer;
-  color: #478ef2;
-  font-size: 13px;
-}
 .sn-grants,
-.sn-owner,
 .sn-grant-editor {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -369,6 +361,9 @@
   }
 }
 .sn-grant {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
   padding-block: 12px 4px;
   border-top: 1px solid var(--rl-border);
 }
@@ -391,15 +386,6 @@
 }
 .sn-grant-choices .ant-tag {
   margin-inline-start: 8px;
-}
-.sn-owner {
-  border-top: 1px solid var(--rl-border);
-  padding-top: 14px;
-}
-.sn-bottom {
-  justify-content: space-between;
-  border-top: 1px solid #8883;
-  padding-top: 10px;
 }
 @media (max-width: 560px) {
   .sn-simple .sn-row {

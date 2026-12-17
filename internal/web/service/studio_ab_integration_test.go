@@ -81,7 +81,7 @@ func newABFixture(t *testing.T, protocol string) (*abFixture, studioView) {
 			t.Fatal(err)
 		}
 	}
-	server := studioRequest(t, StudioRequest{Action: "saveServer", Name: "main", Entry: "127.0.0.1"})
+	server := legacyStudioGrant(t, "server", "main", "", "127.0.0.1")
 	f.nodes = server.Nodes
 	if len(f.nodes) != 5 {
 		t.Fatal("expected five relay nodes")
@@ -449,6 +449,19 @@ func TestStudioABIsolation(t *testing.T) {
 			denyB(bToken, b)
 			f.feed(aToken, 1, 2, 3)
 			f.open(a[3], 3)
+
+			// Editing the historical link keeps its URL but gives it a
+			// revocable endpoint. Original node credentials issued before
+			// conversion are shared, so only a node-wide cutoff can stop them.
+			studioRequest(t, StudioRequest{Action: "assign", ID: server.Server, Name: "Mine", Filter: f.filter(3)})
+			converted := f.feed(server.Token, 3)[3]
+			own := f.open(converted, 3)
+			start = time.Now()
+			studioRequest(t, StudioRequest{Action: "disable", ID: server.Server})
+			abDisconnected(t, "disable converted link", start, own)
+			f.rejectToken(server.Token)
+			f.reject(converted)
+			unaffected()
 		})
 	}
 }

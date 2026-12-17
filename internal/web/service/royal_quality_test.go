@@ -117,7 +117,7 @@ func TestRoyalQualityPreviewAndCountry(t *testing.T) {
 func TestRoyalQualityAdminOnly(t *testing.T) {
 	setupBulkDB(t)
 	r, n, q := createRoyalQualityNode(t)
-	v := studioRequest(t, StudioRequest{Action: "saveServer", Name: "test", Entry: "edge.example.org"})
+	v := studioSelectAll(t)
 	got := studioRequest(t, StudioRequest{}).Nodes[0]
 	if got.Quality == nil || got.Quality.IP != q.IP || got.Quality.Passed || !got.Quality.CheckedAt.Equal(q.CheckedAt) {
 		t.Fatal("failed quality report missing after reload")

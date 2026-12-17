@@ -249,54 +249,41 @@ it('opens the nodes deep link without fetching the subscription token', async ()
   post.mockRestore();
 });
 
-it('offers one import link from the relay homepage and keeps advanced settings accessible', async () => {
-  const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', []));
+it('saves server details separately from creating a subscription', async () => {
   const view = {
     Server: 'instance-demo',
     PreviewOrigin: 'https://panel.example.org',
     Entry: 'edge.example.org',
-    Nodes: [],
+    Nodes: [{ node_id: 'n1', name: '线路1', type: 'server_direct' }],
     Grants: [],
-    Policies: { MY: { provider: 'quad9', strict: true } },
     Running: true,
   };
   const post = vi
     .spyOn(HttpUtil, 'post')
     .mockResolvedValueOnce(new Msg(true, '', view))
-    .mockResolvedValueOnce(
-      new Msg(true, '', { ...view, ServerName: '香港服务器01', Token: 'test-only-secret' }),
-    );
+    .mockResolvedValueOnce(new Msg(true, '', { ...view, ServerName: '香港服务器01' }));
   renderWithProviders(<RelayPage />);
   fireEvent.click(screen.getByRole('button', { name: '订阅管理' }));
-  await screen.findByLabelText('本服务器名称');
-  fireEvent.change(screen.getByLabelText('本服务器名称'), { target: { value: '香港服务器01' } });
-  expect(screen.queryByText(/修改范围|自定义同步范围/)).toBeNull();
-  fireEvent.click(screen.getByText('生成订阅链接'));
-  await screen.findByDisplayValue(/nodes#token=test-only-secret$/);
+  const name = await screen.findByLabelText('本服务器名称');
+  const create = screen.getByRole('button', { name: '创建订阅' }) as HTMLButtonElement;
+  expect(create.disabled).toBe(true);
+  fireEvent.change(name, { target: { value: '香港服务器01' } });
+  fireEvent.click(screen.getByText('保存名称'));
+  await screen.findByText('服务器设置已保存。');
+  expect(post).toHaveBeenCalledTimes(2);
   expect(post).toHaveBeenLastCalledWith(
     '/panel/api/xray/studio',
     { Action: 'saveServer', Name: '香港服务器01', Entry: 'edge.example.org' },
     { silent: true },
   );
-  expect(screen.getByLabelText('订阅链接')).toBeTruthy();
-  expect(screen.queryByText('添加一台软路由')).toBeNull();
-  post.mockResolvedValueOnce(
-    new Msg(true, '', { ...view, ServerName: '香港服务器01', Token: 'changed-key' }),
-  );
-  fireEvent.click(screen.getByText('重置链接'));
-  expect(post).toHaveBeenCalledTimes(2);
-  fireEvent.click(await screen.findByText('确认重置'));
-  await screen.findByDisplayValue(/nodes#token=changed-key$/);
-  expect(post).toHaveBeenLastCalledWith(
-    '/panel/api/xray/studio',
-    { Action: 'rotate', ID: 'instance-demo' },
-    { silent: true },
-  );
-  fireEvent.click(screen.getByText('高级设置'));
+  expect(create.disabled).toBe(false);
+  expect(screen.queryByLabelText('订阅链接')).toBeNull();
+  expect(screen.queryByText(/管理员|个人订阅|生成订阅链接/)).toBeNull();
+  expect(screen.queryAllByRole('article')).toHaveLength(0);
+  fireEvent.click(screen.getByRole('button', { name: '修改公网地址' }));
+  expect(screen.getByDisplayValue('edge.example.org')).toBeTruthy();
   expect(screen.queryByText('批量检测')).toBeNull();
   expect(screen.queryByText('国家 DNS')).toBeNull();
-  expect(screen.queryByText('保存国家策略')).toBeNull();
-  get.mockRestore();
   post.mockRestore();
 });
 
@@ -327,7 +314,7 @@ it('prefills the server status IP and keeps an explicitly entered hostname', asy
   fireEvent.change(screen.getByLabelText('服务器公网地址'), {
     target: { value: 'edge.example.org' },
   });
-  fireEvent.click(screen.getByText('生成订阅链接'));
+  fireEvent.click(screen.getByText('保存设置'));
   await waitFor(() =>
     expect(post).toHaveBeenLastCalledWith(
       '/panel/api/xray/studio',
@@ -496,16 +483,25 @@ it('keeps the manual share address on refresh and handles both clipboard failure
   get.mockRestore();
 });
 
-it('previews all server nodes and falls back to owner nodes for earlier servers', async () => {
+it('previews all nodes in the existing full subscription and falls back to editable nodes without a preview', async () => {
   const owner = { node_id: 'a', name: '甲线路', country: 'MY', health: 'ready' };
   const other = { node_id: 'b', name: '乙线路', country: 'TH', health: 'disabled', protocol: 'ss' };
   const view = {
     ServerName: '整机',
     PreviewOrigin: 'https://panel.example.org',
     Entry: 'edge.example.org',
-    Token: 'test-token',
+    Server: 'server-id',
     Nodes: [owner],
-    Grants: [],
+    Grants: [
+      {
+        ID: 'server-id',
+        Name: '旧链接',
+        Enabled: true,
+        CanCopy: true,
+        Scope: 'server',
+        Filter: '',
+      },
+    ],
   };
   const post = vi
     .spyOn(HttpUtil, 'post')
@@ -513,13 +509,12 @@ it('previews all server nodes and falls back to owner nodes for earlier servers'
     .mockResolvedValueOnce(new Msg(true, '', view));
   renderWithProviders(<RelayPage />);
   fireEvent.click(screen.getByText('订阅管理'));
-  await screen.findByText('整机 · 2 个节点 · 1 个可用');
+  await screen.findByText('2 个节点');
   expectFlag(screen.getByText(/甲线路 · VLESS/), 'MY');
   expectFlag(screen.getByText(/乙线路 · SS.*已停用/), 'TH');
-  expect(screen.getByText(/v1\.0\.9.*同步 VLESS 和 SS 节点，旧版只同步 VLESS/)).toBeTruthy();
-  expect(screen.getByText(/立即同步/)).toBeTruthy();
+  expect(screen.getByText('旧链接')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: /^刷\s*新$/ }));
-  await screen.findByText('整机 · 1 个节点 · 1 个可用');
+  await screen.findByText('1 个节点');
   expect(screen.queryByText(/乙线路/)).toBeNull();
   post.mockRestore();
 });

@@ -1,8 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Checkbox, Input, Modal, Popconfirm, Tag, Typography } from 'antd';
-import { CopyOutlined, PlusOutlined, SearchOutlined, TeamOutlined } from '@ant-design/icons';
+import { Alert, Button, Checkbox, Input, Modal, Popconfirm, Space, Tag, Typography } from 'antd';
+import {
+  CopyOutlined,
+  PlusOutlined,
+  SearchOutlined,
+  UnorderedListOutlined,
+} from '@ant-design/icons';
 import { HttpUtil } from '@/utils';
 import { copyLink } from './CopyLink';
+import { CountryLabel } from './CountrySelect';
 import { countryName } from './countries';
 import type { NodeInfo } from './StudioNet';
 
@@ -16,7 +22,7 @@ export type Grant = {
   Ports?: Record<string, number>;
 };
 
-type Changes = { Grants: Grant[]; Nodes: NodeInfo[] };
+type Changes = { Grants: Grant[]; Nodes: NodeInfo[]; PreviewNodes?: NodeInfo[] };
 type Request =
   | { Action: 'create'; Name: string; Scope: 'selected'; Filter: string }
   | { Action: 'assign'; ID: string; Name: string; Filter: string }
@@ -26,6 +32,9 @@ type Props = {
   feedback?: GrantFeedback;
   setFeedback: (feedback?: GrantFeedback) => void;
   grants: Grant[];
+  serverID: string;
+  configured: boolean;
+  preview?: NodeInfo[];
   nodes: NodeInfo[];
   url: string;
   busy: boolean;
@@ -40,31 +49,57 @@ const confirmations = {
   rotate: {
     label: '重置链接',
     ok: '确认重置',
-    description:
-      '原链接和此人的节点凭据会立即失效，现有连接将断开。请核对新端口并把新链接发给本人。',
+    description: '旧链接和本订阅的凭据会立即失效，现有连接将断开。请核对新端口并更新订阅链接。',
   },
   disable: {
     label: '停用',
     ok: '确认停用',
-    description: '此人将无法拉取订阅或连接节点，现有连接会立即断开。可随时重新启用。',
+    description: '此订阅的连接会立即断开，重新启用后可继续使用。',
   },
   revoke: {
     label: '删除',
     ok: '确认删除',
-    description: '此人的订阅链接和节点凭据会立即失效，现有连接将断开。删除后无法恢复。',
+    description: '此订阅的链接和节点凭据会立即失效，现有连接将断开。删除后无法恢复。',
   },
 };
 
-function assigned(grant: Grant) {
-  return grant.Filter.split(',').filter(Boolean);
+const oldCredentials = '以前下载的原节点凭据仍可能有效。如需收回，请停用并重建原节点。';
+
+function assigned(grant: Grant, nodes: NodeInfo[], preview?: NodeInfo[]) {
+  if (grant.Scope === 'selected') return grant.Filter.split(',').filter(Boolean);
+  // Older links followed changes in inventory. Only show cross-account previews for the full feed.
+  if (grant.Scope === 'server') return (preview ?? nodes).map((n) => n.node_id);
+  return nodes
+    .filter(
+      (n) =>
+        grant.Scope === 'all_nodes' ||
+        (n.type === 'residential' &&
+          (grant.Scope === 'all' || (grant.Scope === 'country' && n.country === grant.Filter))),
+    )
+    .map((n) => n.node_id);
 }
 
-function nodeLabel(node: NodeInfo) {
+function NodeLabel({ node }: { node: NodeInfo }) {
+  return (
+    <>
+      {node.name} · {node.protocol === 'ss' ? 'SS' : 'VLESS'} ·{' '}
+      {node.type === 'server_direct' ? '直连' : <CountryLabel code={node.country} />}
+    </>
+  );
+}
+
+function matchesQuery(node: NodeInfo, term: string) {
+  // SS is a suffix of VLESS. A protocol query must match the entire protocol.
+  const protocol = node.protocol === 'ss' ? 'ss' : 'vless';
+  if (term === 'ss' || term === 'vless') return term === protocol;
   const location = node.type === 'server_direct' ? '直连' : countryName(node.country);
-  return [node.name, node.protocol === 'ss' ? 'SS' : 'VLESS', location].join(' · ');
+  return [node.name, protocol, location].join(' · ').toLowerCase().includes(term);
 }
 
-export default function PersonalSubscriptions({
+export default function Subscriptions({
+  serverID,
+  configured,
+  preview,
   grants,
   nodes,
   feedback,
@@ -88,6 +123,7 @@ export default function PersonalSubscriptions({
     };
   }, []);
   const byId = new Map(nodes.map((n) => [n.node_id, n]));
+  const previewById = new Map((preview ?? nodes).map((n) => [n.node_id, n]));
 
   function edit(grant?: Grant) {
     setFeedback();
@@ -95,7 +131,7 @@ export default function PersonalSubscriptions({
     setDraft({
       grant,
       name: grant?.Name || '',
-      ids: grant ? assigned(grant).filter((id) => byId.has(id)) : [],
+      ids: grant ? assigned(grant, nodes, preview).filter((id) => byId.has(id)) : [],
     });
   }
 
@@ -115,27 +151,27 @@ export default function PersonalSubscriptions({
         setError(res.msg || '操作失败，请刷新后核对订阅状态。');
         return;
       }
-      const { Grants, Nodes, Token } = res.obj;
+      const { Grants, Nodes, Token, PreviewNodes } = res.obj;
       if (data.Action !== 'link') {
-        onChange({ Grants, Nodes });
+        onChange({ Grants, Nodes, PreviewNodes: PreviewNodes ?? preview });
         setDraft(undefined);
       }
       if (data.Action === 'link' || data.Action === 'create' || data.Action === 'rotate') {
         if (!Token || !url) {
-          const result = { link: '', create: '个人订阅已创建。', rotate: '链接已重置。' };
+          const result = { link: '', create: '订阅已创建。', rotate: '链接已重置。' };
           setError(
             result[data.Action] +
-              '暂时无法显示链接，请用软路由可访问的面板地址打开页面，再复制此人的链接。',
+              '暂时无法显示链接，请用软路由可访问的面板地址打开页面，再复制订阅链接。',
           );
           return;
         }
         const value = url + '#token=' + Token;
         if (data.Action !== 'link') setLink({ name, value });
-        else if (await copyLink(value)) setNotice('已复制「' + name + '」的个人订阅链接。');
+        else if (await copyLink(value)) setNotice('已复制「' + name + '」的订阅链接。');
         else setLink({ name, value, failed: true });
       } else {
         const message = { assign: '已保存', disable: '已停用', enable: '已启用', revoke: '已删除' };
-        setNotice(message[data.Action] + '「' + name + '」的个人订阅。');
+        setNotice(message[data.Action] + '「' + name + '」。');
       }
     } catch {
       setError('请求中断，请刷新后核对订阅状态。');
@@ -149,10 +185,15 @@ export default function PersonalSubscriptions({
   const duplicate = grants.some(
     (g) => g.ID !== draft?.grant?.ID && g.Name.toLowerCase() === name.toLowerCase(),
   );
-  const removed = draft?.grant ? assigned(draft.grant).filter((id) => !draft.ids.includes(id)) : [];
-  const matches = nodes.filter((n) =>
-    nodeLabel(n).toLowerCase().includes(query.trim().toLowerCase()),
-  );
+  const removed = draft?.grant
+    ? assigned(draft.grant, nodes, preview).filter((id) => !draft.ids.includes(id))
+    : [];
+  const notEditable = removed.filter((id) => !byId.has(id)).length;
+  const selectedAll = nodes.length > 0 && draft?.ids.length === nodes.length;
+  const term = query.trim().toLowerCase();
+  const matches = term ? nodes.filter((n) => matchesQuery(n, term)) : nodes;
+  const legacy = (grant: Grant) => grant.ID === serverID || grant.Scope !== 'selected';
+
   function save() {
     if (!draft || !validName || duplicate || !draft.ids.length) return;
     const Filter = nodes
@@ -169,10 +210,14 @@ export default function PersonalSubscriptions({
 
   function confirm(grant: Grant, action: keyof typeof confirmations) {
     const { label, ok, description } = confirmations[action];
+    const caution =
+      grant.Scope === 'server'
+        ? '原链接将无法继续拉取节点。' + oldCredentials
+        : description + (legacy(grant) ? oldCredentials : '其他订阅不受影响。');
     return (
       <Popconfirm
-        title={'确认' + label + '「' + grant.Name + '」的订阅？'}
-        description={description + '其他用户不受影响。'}
+        title={'确认' + label + '「' + grant.Name + '」？'}
+        description={caution}
         styles={{ root: { maxWidth: 'min(340px, 92vw)' } }}
         okText={ok}
         cancelText="取消"
@@ -187,28 +232,32 @@ export default function PersonalSubscriptions({
   }
 
   return (
-    <section className="sn-grants" aria-label="个人订阅">
+    <section className="sn-grants" aria-label="订阅列表">
       <div className="sn-grant-heading">
         <strong>
-          <TeamOutlined aria-hidden /> 个人订阅 · {grants.length}
+          <UnorderedListOutlined aria-hidden /> 订阅列表 · {grants.length}
         </strong>
         <Button
           type="primary"
           icon={<PlusOutlined aria-hidden />}
-          disabled={busy || !nodes.length}
+          disabled={busy || !configured || !nodes.length}
           onClick={() => edit()}
         >
-          新建个人订阅
+          创建订阅
         </Button>
       </div>
-      <Typography.Text type="secondary">
-        {nodes.length
-          ? '同一节点可分给多人，每人使用独立凭据。请在防火墙和安全组放通对应的 TCP 端口。'
-          : '暂无可分配节点，请先到「新建中转」创建节点。'}
-      </Typography.Text>
+      {!configured || !nodes.length || !grants.length ? (
+        <Typography.Text type="secondary">
+          {!configured
+            ? '请先保存服务器名称和公网地址。'
+            : !nodes.length
+              ? '暂无可分配节点，请先到「新建中转」创建节点。'
+              : '点击「创建订阅」选择节点。如需使用全部节点，点击「全选」。'}
+        </Typography.Text>
+      ) : null}
       {!draft && feedback && <Alert showIcon {...feedback} />}
       {grants.map((g) => {
-        const ids = assigned(g);
+        const ids = assigned(g, nodes, preview);
         return (
           <article key={g.ID} aria-label={g.Name} className="sn-grant">
             <div className="sn-grant-heading">
@@ -247,11 +296,11 @@ export default function PersonalSubscriptions({
             </div>
             <div className="sn-row">
               {ids.map((id) => {
-                const node = byId.get(id);
+                const node = (g.Scope === 'server' ? previewById : byId).get(id);
                 const port = g.Ports?.[id];
                 return (
-                  <Tag key={id} color={node && node.health === 'ready' ? 'blue' : 'default'}>
-                    {node?.name || '节点已移除'}
+                  <Tag key={id} color={g.Enabled && node?.health === 'ready' ? 'blue' : 'default'}>
+                    {node ? <NodeLabel node={node} /> : '节点已移除'}
                     {port ? ' · TCP ' + port : ''}
                     {node && node.health !== 'ready' ? ' · ' + status(node) : ''}
                   </Tag>
@@ -261,6 +310,11 @@ export default function PersonalSubscriptions({
                 <Typography.Text type="warning">请编辑并重新分配节点</Typography.Text>
               )}
             </div>
+            {g.Scope === 'server' && (
+              <Typography.Text type="secondary">
+                旧链接包含全部节点，已下载的凭据无法按人收回，请勿外发。
+              </Typography.Text>
+            )}
             {g.Enabled && !g.CanCopy && (
               <Typography.Text type="warning">此链接无法读取，请先重置链接。</Typography.Text>
             )}
@@ -270,8 +324,8 @@ export default function PersonalSubscriptions({
       {draft && (
         <Modal
           open
-          title={draft.grant ? '编辑个人订阅' : '新建个人订阅'}
-          okText={draft.grant ? '保存修改' : '创建订阅'}
+          title={draft.grant ? '编辑订阅' : '创建订阅'}
+          okText={draft.grant ? '保存修改' : '确认创建'}
           cancelText="取消"
           confirmLoading={busy}
           okButtonProps={{ disabled: !validName || duplicate || !draft.ids.length }}
@@ -307,9 +361,25 @@ export default function PersonalSubscriptions({
             )}
             <div className="sn-grant-heading">
               <strong>分配节点</strong>
-              <Typography.Text type="secondary">
-                已选 {draft.ids.length} / {nodes.length}
-              </Typography.Text>
+              <Space>
+                <Typography.Text type="secondary">
+                  已选 {draft.ids.length} / {nodes.length}
+                </Typography.Text>
+                <Button
+                  type="link"
+                  size="small"
+                  disabled={busy || !nodes.length}
+                  onClick={() =>
+                    setDraft({
+                      ...draft,
+                      ids: selectedAll ? [] : nodes.map((node) => node.node_id),
+                    })
+                  }
+                >
+                  {selectedAll ? '取消全选' : '全选'}
+                  {matches.length !== nodes.length && '（全部 ' + nodes.length + ' 个节点）'}
+                </Button>
+              </Space>
             </div>
             {nodes.length > 6 && (
               <Input
@@ -338,7 +408,7 @@ export default function PersonalSubscriptions({
                       })
                     }
                   >
-                    {nodeLabel(node)}
+                    <NodeLabel node={node} />
                     {node.health !== 'ready' && <Tag>{status(node)}</Tag>}
                   </Checkbox>
                 );
@@ -347,6 +417,29 @@ export default function PersonalSubscriptions({
                 <Typography.Text type="secondary">没有匹配的节点</Typography.Text>
               )}
             </div>
+            {selectedAll && (!draft.grant || draft.grant.Scope === 'selected') && (
+              <Typography.Text type="secondary">
+                已选择当前全部节点。以后新增的节点需在「编辑」中勾选。
+              </Typography.Text>
+            )}
+            {draft.grant && legacy(draft.grant) && (
+              <Alert
+                type="warning"
+                showIcon
+                title={
+                  draft.grant.Scope === 'selected'
+                    ? '旧版凭据说明'
+                    : '保存后只同步勾选的节点，新增节点需手动勾选。'
+                }
+                description={
+                  <>
+                    {draft.grant.Scope === 'server' &&
+                      '原订阅链接不变，系统将分配独立端口，请在软路由上立即同步。'}
+                    {oldCredentials}
+                  </>
+                }
+              />
+            )}
             {!draft.ids.length ? (
               <Typography.Text type="secondary">请至少勾选一个节点。</Typography.Text>
             ) : (
@@ -355,7 +448,15 @@ export default function PersonalSubscriptions({
                   type="warning"
                   showIcon
                   title={'保存后将取消分配 ' + removed.length + ' 个节点'}
-                  description="此人在这些节点上的连接会立即断开，其他用户不受影响。"
+                  description={
+                    draft.grant?.Scope === 'server'
+                      ? notEditable
+                        ? '其中 ' +
+                          notEditable +
+                          ' 个节点属于其他账号，无法在此勾选，下次同步时将移除。'
+                        : '原订阅中未勾选的节点将在下次同步时移除。'
+                      : '此订阅在这些节点上的连接会立即断开，其他订阅不受影响。'
+                  }
                 />
               )
             )}
@@ -365,16 +466,17 @@ export default function PersonalSubscriptions({
       {link && (
         <Modal
           open
-          title={link.name + ' · 个人订阅链接'}
+          title={link.name + ' · 订阅链接'}
           footer={null}
           onCancel={() => setLink(undefined)}
         >
           <div className="sn-grant-editor">
             <Typography.Text type="secondary">
-              仅发给「{link.name}」本人。请核对列表中的 TCP 端口并在防火墙和安全组放通。
+              将链接粘贴到软路由的「StudioNet 手机管理」。请在防火墙和安全组放通订阅列表中的 TCP
+              端口。
             </Typography.Text>
             <Input
-              aria-label="个人订阅链接"
+              aria-label="订阅链接"
               value={link.value}
               readOnly
               onFocus={(e) => e.target.select()}
@@ -387,12 +489,12 @@ export default function PersonalSubscriptions({
               icon={<CopyOutlined aria-hidden />}
               onClick={async () => {
                 if (await copyLink(link.value)) {
-                  setNotice('已复制「' + link.name + '」的个人订阅链接。');
+                  setNotice('已复制「' + link.name + '」的订阅链接。');
                   setLink(undefined);
                 } else setLink({ ...link, failed: true });
               }}
             >
-              复制个人订阅链接
+              复制订阅链接
             </Button>
           </div>
         </Modal>

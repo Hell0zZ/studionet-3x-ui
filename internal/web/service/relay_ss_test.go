@@ -38,7 +38,7 @@ func TestStudioStandaloneSS(t *testing.T) {
 	if _, err = r.Create(1, nil); err == nil {
 		t.Fatal("duplicate SS")
 	}
-	v := studioRequest(t, StudioRequest{Action: "saveServer", Name: "test", Entry: "edge.example.org"})
+	v := legacyStudioGrant(t, "server", "test", "", "edge.example.org")
 	if len(v.Nodes) != 1 || len(v.PreviewNodes) != 1 || v.PreviewNodes[0].Protocol != "ss" || v.PreviewNodes[0].Connection != nil || len(snapshotRows(t, v.Token)) != 0 {
 		t.Fatal("expected SS in preview, empty feed for legacy client")
 	}

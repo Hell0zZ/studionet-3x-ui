@@ -3,11 +3,22 @@ package service
 import (
 	"bytes"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
+
+func studioSelectAll(t *testing.T) studioView {
+	t.Helper()
+	v := studioRequest(t, StudioRequest{Action: "saveServer", Name: "test", Entry: "edge.example.org"})
+	var ids []string
+	for _, n := range v.Nodes {
+		ids = append(ids, n.ID)
+	}
+	return studioRequest(t, StudioRequest{Action: "create", Scope: "selected", Name: "All", Filter: strings.Join(ids, ",")})
+}
 
 func selectedGrant(t *testing.T, owner int, filter string) (id, token string) {
 	t.Helper()
@@ -32,6 +43,108 @@ func rejectGrantRequest(t *testing.T, owner int, r StudioRequest) {
 	}
 }
 
+func TestStudioServerSettingsNeverIssueSubscription(t *testing.T) {
+	setupBulkDB(t)
+	settings := StudioRequest{Action: "saveServer", Name: "香港01", Entry: "edge.example.org"}
+	for _, r := range []StudioRequest{settings, {Action: "server"}, settings} {
+		v := studioRequest(t, r)
+		if v.ServerName != settings.Name || v.Entry != settings.Entry || v.Token != "" || len(v.Grants) != 0 {
+			t.Fatal("server settings implicitly authorized an empty or future feed")
+		}
+		rejectGrantRequest(t, 1, StudioRequest{Action: "link", ID: v.Server})
+	}
+	for _, request := range []RelayRequest{sampleRelay(1), {Protocol: "direct"}} {
+		if _, err := request.Create(1, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v := studioSelectAll(t)
+	if len(v.Grants) != 1 || v.Grants[0].ID == v.Server || len(v.Grants[0].Ports) != 2 {
+		t.Fatal("selecting every node must create a single isolated subscription")
+	}
+	token, id := v.Token, v.Grants[0].ID
+	before := snapshotRows(t, token)
+	if len(before) != 2 || before[0].Connection["uuid"] == v.Nodes[0].credentials.UUID || before[1].Kind != "server_direct" {
+		t.Fatal("select-all did not include the correct nodes with independent credentials")
+	}
+	if _, err := sampleRelay(3).Create(1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if saved := studioRequest(t, settings); saved.Token != "" || len(saved.Grants) != 1 || saved.Grants[0].ID != id || saved.Grants[0].Name != "All" {
+		t.Fatal("renaming the server changed the subscription")
+	}
+	if !reflect.DeepEqual(before, snapshotRows(t, token)) {
+		t.Fatal("select-all silently authorized a future node or replaced existing credentials")
+	}
+	studioRequest(t, StudioRequest{Action: "revoke", ID: id})
+	if _, err := StudioSnapshot(token, true); err != ErrStudioAuth || len(studioRequest(t, settings).Grants) != 0 {
+		t.Fatal("deleted subscription was recreated")
+	}
+}
+
+func TestStudioLegacyServerGrantManagement(t *testing.T) {
+	v := studioTestServer(t, 1, 2)
+	before := snapshotRows(t, v.Token)
+	if len(before) != 2 || studioRequest(t, StudioRequest{Action: "server"}).Token != "" {
+		t.Fatal("legacy link changed or was disclosed on page load")
+	}
+	for _, action := range []string{"disable", "enable", "revoke"} {
+		got := studioRequest(t, StudioRequest{Action: action, ID: v.Server})
+		if got.ServerName != v.ServerName || got.Token != "" {
+			t.Fatal("managing a legacy link changed the server identity or disclosed credentials")
+		}
+		if action == "enable" {
+			if !reflect.DeepEqual(before, snapshotRows(t, v.Token)) {
+				t.Fatal("unmodified legacy scope or bindings changed on re-enable")
+			}
+		} else if _, err := StudioSnapshot(v.Token, true); err != ErrStudioAuth {
+			t.Fatalf("old token accepted after %s", action)
+		}
+	}
+	after := studioRequest(t, StudioRequest{Action: "saveServer", Name: v.ServerName, Entry: v.Entry})
+	if len(after.Grants) != 0 || after.Token != "" {
+		t.Fatal("legacy subscription revived on save")
+	}
+}
+
+func TestStudioLegacyServerAssignment(t *testing.T) {
+	v := studioTestServer(t, 1, 2)
+	id := v.Nodes[0].ID
+	before := snapshotRows(t, v.Token)
+	rejectGrantRequest(t, 1, StudioRequest{Action: "assign", ID: v.Server, Name: "Mine", Filter: before[1].ID})
+	if !reflect.DeepEqual(before, snapshotRows(t, v.Token)) {
+		t.Fatal("failed conversion changed the original subscription")
+	}
+	result := studioRequest(t, StudioRequest{Action: "assign", ID: v.Server, Name: "Mine", Filter: id})
+	if len(result.Grants) != 1 || result.ServerName != v.ServerName || result.Grants[0].Scope != "selected" || result.Grants[0].Ports[id] == 0 {
+		t.Fatal("legacy subscription was not converted in place")
+	}
+	if link := studioRequest(t, StudioRequest{Action: "link", ID: v.Server}); link.Token != v.Token {
+		t.Fatal("conversion changed the existing subscription URL")
+	}
+	snap, err := StudioSnapshot(v.Token, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := snap.(map[string]any)
+	nodes := data["nodes"].([]studioRow)
+	if data["server_id"] != v.Server || data["server_name"] != v.ServerName+" · Mine" || len(nodes) != 1 || nodes[0].ID != id {
+		t.Fatal("wrong identity, scope or binding after conversion")
+	}
+	for _, field := range []string{"uuid", "short_id", "port"} {
+		if nodes[0].Connection[field] == nil || nodes[0].Connection[field] == before[0].Connection[field] {
+			t.Fatalf("missing or reused %s", field)
+		}
+	}
+	if _, err := sampleRelay(3).Create(1, nil); err != nil {
+		t.Fatal(err)
+	}
+	saved := studioRequest(t, StudioRequest{Action: "saveServer", Name: "New", Entry: v.Entry})
+	if len(saved.Grants) != 1 || !reflect.DeepEqual(nodes, snapshotRows(t, v.Token)) {
+		t.Fatal("conversion undone by a later server or inventory change")
+	}
+}
+
 func TestStudioGrantOwnership(t *testing.T) {
 	main := studioTestServer(t, 1, 2)
 	second, err := StudioAdmin(2, StudioRequest{Action: "entry", Entry: "other.example.org"})
@@ -49,17 +162,18 @@ func TestStudioGrantOwnership(t *testing.T) {
 		}{{1, two, a}, {2, one, b}, {2, main.Server, b}, {1, "missing", a}} {
 			rejectGrantRequest(t, req.owner, StudioRequest{Action: action, ID: req.id, Name: "Changed", Filter: req.filter})
 		}
-		// The server grant can only be copied or rotated, never converted
-		// into a selected grant or managed as an individual subscription.
-		if action != "link" && action != "rotate" {
-			rejectGrantRequest(t, 1, StudioRequest{Action: action, ID: main.Server, Name: "Changed", Scope: "selected", Filter: a})
-		}
 	}
 	for _, filter := range []string{"", b, a + "," + b, "missing", a + "," + a, a + ","} {
 		rejectGrantRequest(t, 1, StudioRequest{Action: "create", Scope: "selected", Name: "Invalid", Filter: filter})
 		rejectGrantRequest(t, 1, StudioRequest{Action: "assign", ID: one, Name: "Changed", Filter: filter})
+		rejectGrantRequest(t, 1, StudioRequest{Action: "assign", ID: main.Server, Name: "Changed", Filter: filter})
 	}
-	rejectGrantRequest(t, 1, StudioRequest{Action: "create", Scope: "server", Name: "Fake main"})
+	for _, scope := range []string{"server", "all_nodes", "all", "country", ""} {
+		rejectGrantRequest(t, 1, StudioRequest{Action: "create", Scope: scope, Name: "Fake main", Filter: a})
+		if scope != "" {
+			rejectGrantRequest(t, 1, StudioRequest{Action: "assign", ID: one, Scope: scope, Name: "Changed", Filter: a})
+		}
+	}
 	for _, tc := range []struct {
 		owner           int
 		id, token, node string
