@@ -2,8 +2,27 @@ import { countries } from './countries';
 import type { IPQuality } from './RoyalQuality';
 import CountrySelect, { CountryLabel } from './CountrySelect';
 import { publicEntry, subscriptionURL } from './address';
-import { useState, useImperativeHandle, type Ref } from 'react';
-import { Alert, Button, Input, Modal, Popconfirm, Select, Space, Tag, Typography } from 'antd';
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  useImperativeHandle,
+  type Ref,
+  type RefObject,
+} from 'react';
+import {
+  Alert,
+  Button,
+  Card,
+  Input,
+  Modal,
+  Popconfirm,
+  Select,
+  Space,
+  Tag,
+  Typography,
+} from 'antd';
 import {
   ApiOutlined,
   ReloadOutlined,
@@ -77,17 +96,19 @@ type EditableNode = Pick<NodeInfo, 'name' | 'type' | 'country' | 'node_id' | 'en
   sni?: string;
 };
 export type NodeEditor = { edit: (n: EditableNode) => void };
+export type SubscriptionDraft = { name?: string; entry?: string };
 export default function StudioNet({
   reload,
   onEntry,
   ref,
+  draftRef,
 }: {
   reload?: () => Promise<void>;
   onEntry: (entry: string) => void;
   ref?: Ref<NodeEditor>;
+  draftRef?: RefObject<SubscriptionDraft>;
 }) {
-  const [open, setOpen] = useState(false),
-    [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(!!draftRef);
   const [view, setView] = useState<View>(),
     [error, setError] = useState(''),
     [entry, setEntry] = useState('');
@@ -115,7 +136,17 @@ export default function StudioNet({
       publicEntry(location.hostname.replace(/^\[|\]$/g, ''))
     );
   }
-  async function run(Action = 'server', fields: Record<string, unknown> = {}) {
+  // Only the subscription page requests the subscription token. Keep unsaved
+  // name/address edits in memory across relay views, never the token.
+  const initialLoad = useEffectEvent(() => run('server', {}, true));
+  const started = useRef(false);
+  useEffect(() => {
+    if (draftRef && !started.current) {
+      started.current = true;
+      void initialLoad();
+    }
+  }, [draftRef]);
+  async function run(Action = 'server', fields: Record<string, unknown> = {}, restore = false) {
     setBusy(true);
     setError('');
     setNotice('');
@@ -134,7 +165,7 @@ export default function StudioNet({
       return;
     }
     if (res.obj.Entry) onEntry(res.obj.Entry);
-    if (!open && (Action === 'line' || Action === 'delete')) {
+    if (Action === 'line' || Action === 'delete') {
       setLine(undefined);
       await reload?.();
       setBusy(false);
@@ -144,19 +175,14 @@ export default function StudioNet({
     setBusy(false);
     setDetected(auto);
     setView(res.obj);
-    setName(res.obj.ServerName || '');
+    if (draftRef && !restore) draftRef.current = {};
+    setName(draftRef?.current.name ?? res.obj.ServerName ?? '');
     setCopied('');
-    setEntry(res.obj.Entry || auto);
-    if (Action === 'line' || Action === 'delete') {
-      setLine(undefined);
-      await reload?.();
-    }
+    setEntry(draftRef?.current.entry ?? (res.obj.Entry || auto));
+    setEditing(draftRef?.current.entry !== undefined);
     if (Action === 'rotate') setNotice('链接已重置，请复制新链接并更新所有使用它的软路由。');
-    if (Action === 'saveServer') {
-      setEditing(false);
-      if (view?.ServerName && view.ServerName !== res.obj.ServerName)
-        setNotice('名称已保存，订阅链接不变。下次拉取时会返回新名称。');
-    }
+    if (Action === 'saveServer' && view?.ServerName && view.ServerName !== res.obj.ServerName)
+      setNotice('名称已保存，订阅链接不变。下次拉取时会返回新名称。');
     if (!res.obj.Token && res.obj.ServerName && Action !== 'server') await run('server');
   }
   useImperativeHandle(ref, () => ({ edit }));
@@ -210,7 +236,10 @@ export default function StudioNet({
             value={name}
             maxLength={64}
             placeholder="例如 香港服务器01"
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              if (draftRef) draftRef.current.name = e.target.value;
+              setName(e.target.value);
+            }}
           />
           {(view.Entry || detected) && !editing && (
             <Button
@@ -243,7 +272,10 @@ export default function StudioNet({
               id="sn-host"
               value={entry}
               placeholder="公网 IP 或域名，不带端口"
-              onChange={(e) => setEntry(e.target.value.trim())}
+              onChange={(e) => {
+                if (draftRef) draftRef.current.entry = e.target.value.trim();
+                setEntry(e.target.value.trim());
+              }}
             />
             <Space>
               <Button
@@ -257,6 +289,7 @@ export default function StudioNet({
               {editing && (
                 <Button
                   onClick={() => {
+                    if (draftRef) delete draftRef.current.entry;
                     setEntry(view.Entry || detected);
                     setEditing(false);
                   }}
@@ -374,36 +407,16 @@ export default function StudioNet({
       </div>
     </div>
   );
-  return (
-    <>
-      <Button
-        icon={<ApiOutlined aria-hidden />}
-        onClick={() => {
-          setAdvanced(false);
-          setEditing(false);
-
-          setName('');
-
-          setOpen(true);
-          void run();
-        }}
-      >
-        订阅管理
-      </Button>
-      <Modal
-        width={advanced ? 1000 : 650}
-        open={open}
-        footer={null}
-        onCancel={() => {
-          setOpen(false);
-          setView(undefined);
-          setLine(undefined);
-        }}
-        title={advanced ? '高级设置' : '服务器订阅'}
-        mask={{ closable: !busy }}
-        keyboard={!busy}
-        closable={!busy}
-        destroyOnHidden
+  if (draftRef) {
+    return (
+      <Card
+        className="sn-subscription"
+        title={
+          <Space>
+            <ApiOutlined aria-hidden />
+            {advanced ? '订阅管理 · 高级设置' : '订阅管理'}
+          </Space>
+        }
       >
         {error && !line && (
           <Alert
@@ -432,7 +445,7 @@ export default function StudioNet({
               >
                 修改公网地址
               </Button>
-              {view?.Grants.filter((g) => g.ID !== view.Server).map((g) => (
+              {view?.Grants?.filter((g) => g.ID !== view.Server).map((g) => (
                 <Popconfirm
                   key={g.ID}
                   title="确认停用这个旧版订阅？"
@@ -447,7 +460,11 @@ export default function StudioNet({
             </Space>
           </>
         )}
-      </Modal>
+      </Card>
+    );
+  }
+  return (
+    <>
       <Modal
         open={!!line}
         title="编辑节点"

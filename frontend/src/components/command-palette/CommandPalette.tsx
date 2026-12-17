@@ -39,6 +39,7 @@ import { useInboundOptions } from '@/api/queries/useInboundOptions';
 import { useAllSettings } from '@/api/queries/useAllSettings';
 import { themeModeKey, useTheme } from '@/hooks/useTheme';
 import { PANEL_ROUTES } from '@/routes/panelRoutes';
+import { RELAY_SECTIONS } from '@/routes/relaySections';
 import type { ClientRecord, InboundOption } from '@/schemas/client';
 import { commandPaletteStore, useCommandPalette } from './useCommandPalette';
 import './CommandPalette.css';
@@ -361,12 +362,19 @@ export default function CommandPalette() {
       });
     });
 
-    const pages = PANEL_ROUTES.map((route) => ({
-      path: route.path,
-      title: t(route.titleKey),
-      keywords: PALETTE_KEYWORDS[route.path] ?? [],
-      icon: <route.icon aria-hidden />,
-    }));
+    const pages = PANEL_ROUTES.flatMap((route) => {
+      const title = t(route.titleKey);
+      const keywords = PALETTE_KEYWORDS[route.path] ?? [];
+      if (route.path !== '/relay') {
+        return [{ path: route.path, title, keywords, icon: <route.icon aria-hidden /> }];
+      }
+      return RELAY_SECTIONS.map((section) => ({
+        path: section.path,
+        title: `${title} · ${section.title}`,
+        keywords,
+        icon: <section.icon aria-hidden />,
+      }));
+    });
 
     pages
       .filter((p) => matches(p.title, undefined, p.keywords))

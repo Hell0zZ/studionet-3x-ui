@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { countries } from '@/pages/relay/countries';
-import { RelayContent as RelayPage } from '@/pages/relay/RelayPage';
+import { RelayPage } from './relay-fixture';
 import { ClipboardManager, HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
 
@@ -208,6 +208,45 @@ it('fetches credentials only on demand and copies the persisted VLESS node', asy
   statusPost.mockRestore();
   copy.mockRestore();
   get.mockRestore();
+});
+
+it('opens the subscription page directly and keeps both drafts during section changes', async () => {
+  const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(
+    new Msg(true, '', {
+      Entry: 'edge.example.org',
+      ServerName: 'source',
+      PreviewOrigin: 'https://panel.example.org',
+      Token: 'mock-link',
+      Nodes: [],
+      Grants: [],
+    }),
+  );
+  renderWithProviders(<RelayPage path="/relay#subscription" />);
+  const name = await screen.findByLabelText('本服务器名称');
+  expect(screen.queryByRole('dialog')).toBeNull();
+  fireEvent.change(name, { target: { value: 'unsaved-name' } });
+  fireEvent.click(screen.getByText('新建中转'));
+  expect(screen.queryByDisplayValue(/#token=mock-link/)).toBeNull();
+  fireEvent.change(screen.getByPlaceholderText('例如 东京-01'), { target: { value: 'draft-01' } });
+  fireEvent.change(screen.getByPlaceholderText('代理密码'), { target: { value: 'fake-input' } });
+  fireEvent.click(screen.getByText('订阅管理'));
+  await screen.findByDisplayValue('unsaved-name');
+  fireEvent.click(screen.getByText('新建中转'));
+  expect(screen.getByDisplayValue('draft-01')).toBeTruthy();
+  expect(screen.getByDisplayValue('fake-input').getAttribute('type')).toBe('password');
+  expect(post.mock.calls.map((c) => c[1])).toEqual([{ Action: 'server' }, { Action: 'server' }]);
+  post.mockRestore();
+});
+
+it('opens the nodes deep link without fetching the subscription token', async () => {
+  const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', []));
+  const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', { Nodes: [] }));
+  renderWithProviders(<RelayPage path="/relay#nodes" />);
+  await screen.findByText('批量检测');
+  expect(post.mock.calls.map((c) => c[1])).toEqual([{ Action: '' }]);
+  expect(get).toHaveBeenCalledTimes(1);
+  get.mockRestore();
+  post.mockRestore();
 });
 
 it('offers one import link from the relay homepage and keeps advanced settings accessible', async () => {

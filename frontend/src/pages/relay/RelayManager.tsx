@@ -362,7 +362,6 @@ export default function RelayManager({
           >
             批量检测
           </Button>
-          <StudioNet ref={editor} reload={load} onEntry={onEntry} />
           <Button
             icon={<ReloadOutlined aria-hidden />}
             disabled={busy}
@@ -677,6 +676,7 @@ export default function RelayManager({
         分享地址请填写中转服务器公网 IP 或域名。首次启用或配置变化后检测一次。检测到中国大陆 DNS
         会立即暂停该节点，其他地区不符仅提醒。住宅代理故障时不会切换到直连。
       </Typography.Text>
+      <StudioNet ref={editor} reload={load} onEntry={onEntry} />
       <Modal
         open={!!royal}
         title={'检测 / 更换 IP · ' + (royal?.label ?? '')}

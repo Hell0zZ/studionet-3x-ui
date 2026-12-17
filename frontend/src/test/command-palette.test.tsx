@@ -1,16 +1,22 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, useLocation } from 'react-router';
 
 import CommandPalette from '@/components/command-palette/CommandPalette';
 import { commandPaletteStore } from '@/components/command-palette/useCommandPalette';
 import { HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
 
+function LocationProbe() {
+  const { pathname, hash } = useLocation();
+  return <output data-testid="location">{pathname + hash}</output>;
+}
+
 function renderPalette() {
   return renderWithProviders(
     <MemoryRouter>
       <CommandPalette />
+      <LocationProbe />
     </MemoryRouter>,
   );
 }
@@ -111,6 +117,38 @@ describe('CommandPalette component', () => {
     fireEvent.change(input, { target: { value: 'settings' } });
 
     expect(screen.getAllByText(/Panel Settings/i).length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ['节点管理', '/relay#nodes'],
+    ['订阅管理', '/relay#subscription'],
+    ['新建中转', '/relay#create'],
+  ])('navigates directly to the relay section %s', async (title, path) => {
+    renderPalette();
+    act(() => {
+      commandPaletteStore.open();
+    });
+
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: title } });
+    expect(screen.getByRole('button', { name: `Quick Relay · ${title}` })).toBeTruthy();
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect(commandPaletteStore.getSnapshot()).toBe(false);
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe(path));
+  });
+
+  it('finds the three relay sections without a duplicate parent via relay keywords', () => {
+    renderPalette();
+    act(() => {
+      commandPaletteStore.open();
+    });
+
+    const input = screen.getByRole('textbox');
+    for (const keyword of ['一键中转', 'relay', 'proxy', 'socks5', 'http']) {
+      fireEvent.change(input, { target: { value: keyword } });
+      expect(screen.getAllByRole('button', { name: /^Quick Relay/ })).toHaveLength(3);
+    }
   });
 
   it('resets query on close and does not persist query on reopen', async () => {

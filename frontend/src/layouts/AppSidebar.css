@@ -230,11 +230,32 @@
   height: 100%;
 }
 
-.sider-nav {
+.sider-nav,
+.drawer-nav {
   flex: 1 1 auto;
   overflow-y: auto;
   overflow-x: hidden;
   min-height: 0;
+}
+
+.drawer-header,
+.drawer-utility,
+.sidebar-command-trigger,
+.sider-brand {
+  flex-shrink: 0;
+}
+
+.ant-menu .relay-nav > .ant-menu-submenu-title {
+  color: #914a00;
+  font-weight: 600;
+}
+
+.ant-menu-dark .relay-nav > .ant-menu-submenu-title {
+  color: #ffca62;
+}
+
+.ant-menu .relay-nav.ant-menu-submenu-selected > .ant-menu-submenu-title {
+  box-shadow: inset 3px 0 currentColor;
 }
 
 .sider-utility {

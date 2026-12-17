@@ -1,4 +1,3 @@
-import { relayMenuStyle } from './relayMenuStyle';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentType, CSSProperties } from 'react';
 import { useLocation, useNavigate } from 'react-router';
@@ -40,6 +39,7 @@ import type { ThemeMode } from '@/hooks/useTheme';
 import { useAllSettings } from '@/api/queries/useAllSettings';
 import { useCommandPalette } from '@/components/command-palette/useCommandPalette';
 import { PANEL_ROUTES } from '@/routes/panelRoutes';
+import { RELAY_SECTIONS, relaySection } from '@/routes/relaySections';
 import './AppSidebar.css';
 
 const DONATE_URL = 'https://donate.sanaei.dev/';
@@ -52,6 +52,11 @@ const LOGOUT_KEY = '__logout__';
 const RAIL_WIDTH = 72;
 const SIDER_WIDTH = 220;
 const SIDEBAR_PINNED_KEY = 'sidebar-pinned';
+const relayChildren = RELAY_SECTIONS.map(({ path, title, icon: Icon }) => ({
+  key: path,
+  label: title,
+  icon: <Icon aria-hidden />,
+}));
 
 let hoveredAcrossRemounts = false;
 
@@ -293,18 +298,24 @@ export default function AppSidebar() {
 
   const settingsActive = pathname === '/settings';
   const xrayActive = pathname === '/xray';
-  const selectedKey = settingsActive
-    ? `/settings${hash || '#general'}`
-    : xrayActive
-      ? `/xray${hash || '#basic'}`
-      : pathname === ''
-        ? '/'
-        : pathname;
+  const relayActive = pathname === '/relay';
+  const selectedKey = relayActive
+    ? relaySection(hash).path
+    : settingsActive
+      ? `/settings${hash || '#general'}`
+      : xrayActive
+        ? `/xray${hash || '#basic'}`
+        : pathname || '/';
 
-  const openSubmenu = settingsActive ? '/settings' : xrayActive ? '/xray' : null;
-  const [openKeys, setOpenKeys] = useState<string[]>(() => (openSubmenu ? [openSubmenu] : []));
-  if (openSubmenu && !openKeys.includes(openSubmenu)) {
-    setOpenKeys([...openKeys, openSubmenu]);
+  const [openKeys, setOpenKeys] = useState<string[]>(() =>
+    settingsActive || xrayActive ? ['/relay', pathname] : ['/relay'],
+  );
+  // Reopen the selected group on navigation, without fighting a manual collapse.
+  const [previousKey, setPreviousKey] = useState(selectedKey);
+  if (previousKey !== selectedKey) {
+    setPreviousKey(selectedKey);
+    if ((relayActive || settingsActive || xrayActive) && !openKeys.includes(pathname))
+      setOpenKeys([...openKeys, pathname]);
   }
 
   const toMenuItems = useCallback(
@@ -332,13 +343,13 @@ export default function AppSidebar() {
             key: tab.key,
             icon: <Icon aria-hidden />,
             label: tab.title,
-            title: '',
-            style: relayMenuStyle(isDark, selectedKey === tab.key),
+            className: 'relay-nav',
+            children: relayChildren,
           };
         }
         return { key: tab.key, icon: <Icon aria-hidden />, label: tab.title, title: '' };
       }),
-    [settingsChildren, xrayChildren, isDark, selectedKey],
+    [settingsChildren, xrayChildren],
   );
 
   const openLink = useCallback(
@@ -443,7 +454,10 @@ export default function AppSidebar() {
           mode="inline"
           selectedKeys={[selectedKey]}
           openKeys={railCollapsed ? undefined : openKeys}
-          onOpenChange={(keys) => setOpenKeys(keys as string[])}
+          onOpenChange={(keys) => {
+            // rc-menu clears inline keys when the desktop rail collapses.
+            if (!railCollapsed) setOpenKeys(keys);
+          }}
           className="sider-nav"
           items={toMenuItems(navItems)}
           onClick={onMenuClick}

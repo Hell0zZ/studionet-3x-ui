@@ -1,9 +1,11 @@
 import { act, fireEvent, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router';
-import { afterEach, expect, test, vi } from 'vitest';
+import i18next from 'i18next';
+import { MemoryRouter, useLocation } from 'react-router';
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 
 import RelayPage from '@/pages/relay/RelayPage';
 import AppSidebar from '@/layouts/AppSidebar';
+import zhCN from '../../../internal/web/translation/zh-CN.json';
 import { renderWithProviders } from './test-utils';
 
 vi.mock('@/api/queries/useAllSettings', () => ({
@@ -14,11 +16,17 @@ afterEach(() => {
   localStorage.clear();
 });
 
+function LocationProbe() {
+  const { pathname, hash } = useLocation();
+  return <output>{pathname + hash}</output>;
+}
+
 // rc-menu registers its items in a microtask after render; settle it inside act().
-async function renderSidebar() {
+async function renderSidebar(initialEntry = '/') {
   const view = renderWithProviders(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <AppSidebar />
+      <LocationProbe />
     </MemoryRouter>,
   );
   await act(async () => {});
@@ -74,6 +82,57 @@ test('labels the palette shortcut with the modifier the platform actually uses',
   const view = await renderSidebar();
   const chip = view.container.querySelector('.sidebar-command-kbd');
   expect(chip?.textContent).toBe('CtrlK');
+});
+
+describe('relay submenu', () => {
+  beforeAll(async () => {
+    i18next.addResourceBundle('zh-CN', 'translation', zhCN);
+    await i18next.changeLanguage('zh-CN');
+  });
+
+  afterAll(async () => {
+    await i18next.changeLanguage('en-US');
+  });
+
+  test.each(['/', '/relay'])('opens by default and can be toggled on %s', async (route) => {
+    await renderSidebar(route);
+    const sidebar = screen.getByRole('complementary');
+    if (route === '/') fireEvent.mouseEnter(sidebar);
+
+    const relay = screen.getByRole('menuitem', { name: '一键中转', expanded: true });
+    fireEvent.click(relay);
+    expect(relay.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(relay);
+    expect(relay.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.mouseLeave(sidebar);
+  });
+
+  test('respects an explicitly unpinned sidebar on the relay page', async () => {
+    localStorage.setItem('sidebar-pinned', 'false');
+    await renderSidebar('/relay');
+    const sidebar = screen.getByRole('complementary');
+    fireEvent.mouseEnter(sidebar);
+    expect(screen.getByRole('button', { name: '固定侧边栏', pressed: false })).toBeTruthy();
+    fireEvent.mouseLeave(sidebar);
+    expect(screen.queryByRole('button', { name: '固定侧边栏' })).toBeNull();
+    expect(localStorage.getItem('sidebar-pinned')).toBe('false');
+  });
+
+  test('selects creation on /relay and follows each submenu link and hash', async () => {
+    const { container } = await renderSidebar('/relay');
+    const selected = () => container.querySelector('.ant-menu-item-selected')?.textContent;
+    expect(selected()).toBe('新建中转');
+
+    for (const [name, path] of [
+      ['节点管理', '/relay#nodes'],
+      ['订阅管理', '/relay#subscription'],
+      ['新建中转', '/relay#create'],
+    ]) {
+      fireEvent.click(screen.getByRole('menuitem', { name }));
+      await screen.findByText(path);
+      expect(selected()).toBe(name);
+    }
+  });
 });
 
 test('relay route mounts the official sidebar and themed panel shell', async () => {

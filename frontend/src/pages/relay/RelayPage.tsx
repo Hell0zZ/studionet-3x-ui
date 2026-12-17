@@ -1,8 +1,6 @@
 import {
   ThunderboltFilled,
   ApiOutlined,
-  UnorderedListOutlined,
-  PlusOutlined,
   BranchesOutlined,
   GlobalOutlined,
   CloudServerOutlined,
@@ -15,6 +13,8 @@ import {
   UserOutlined,
 } from '@ant-design/icons';
 import { useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router';
+import { RELAY_SECTIONS, relaySection } from '@/routes/relaySections';
 import { useTheme } from '@/hooks/useTheme';
 import AppSidebar from '@/layouts/AppSidebar';
 import { setMessageInstance } from '@/utils/messageBus';
@@ -43,7 +43,7 @@ import CountrySelect from './CountrySelect';
 import { HttpUtil } from '@/utils';
 import './relay.css';
 import RelayManager from './RelayManager';
-import StudioNet from './StudioNet';
+import StudioNet, { type SubscriptionDraft } from './StudioNet';
 import CopyLink from './CopyLink';
 import { shareNode, type RelayNode } from './share';
 import { parseProxy } from './parse';
@@ -76,7 +76,11 @@ export default function RelayPage() {
 }
 
 export function RelayContent() {
-  const [manage, setManage] = useState(false);
+  const { hash } = useLocation();
+  const navigate = useNavigate();
+  const section = relaySection(hash);
+  const creating = section.path === '/relay#create';
+  const subscriptionDraft = useRef<SubscriptionDraft>({});
   const [form] = Form.useForm();
   const [testing, setTesting] = useState(false);
   const qualitySetting = useQualitySetting();
@@ -97,6 +101,7 @@ export function RelayContent() {
   const share = result ? shareNode(result, server) : null;
   const [parsed, setParsed] = useState(false);
   const importedCountry = useRef(false);
+  if (!creating && result) setResult(null);
   function reset() {
     form.resetFields();
     setProvider('auto');
@@ -205,19 +210,17 @@ export function RelayContent() {
           一键中转
         </h1>
         <Space wrap>
-          {!manage && <StudioNet onEntry={setEntry} />}
-          <Button
-            type="default"
-            icon={manage ? <PlusOutlined aria-hidden /> : <UnorderedListOutlined aria-hidden />}
-            disabled={busy || testing}
-            onClick={() => {
-              setResult(null);
-              setManage(!manage);
-            }}
-          >
-            {manage ? '新建中转' : '节点管理'}
-          </Button>
-          {!manage && (
+          {RELAY_SECTIONS.filter((item) => item !== section).map(({ path, icon: Icon, title }) => (
+            <Button
+              key={path}
+              icon={<Icon aria-hidden />}
+              disabled={busy || testing}
+              onClick={() => navigate(path)}
+            >
+              {title}
+            </Button>
+          ))}
+          {creating && (
             <Button
               type="text"
               disabled={busy || testing}
@@ -229,7 +232,7 @@ export function RelayContent() {
           )}
         </Space>
       </div>
-      {manage && (
+      {section.path === '/relay#nodes' && (
         <RelayManager
           qualitySetting={qualitySetting}
           server={server}
@@ -237,7 +240,10 @@ export function RelayContent() {
           onEntry={setEntry}
         />
       )}
-      <div className="rl-grid" style={manage ? { display: 'none' } : undefined}>
+      {section.path === '/relay#subscription' && (
+        <StudioNet draftRef={subscriptionDraft} onEntry={setEntry} />
+      )}
+      <div className="rl-grid" style={creating ? undefined : { display: 'none' }}>
         <Card
           title={
             <Space>
@@ -418,6 +424,7 @@ export function RelayContent() {
                     rules={[{ required: true, message: '请输入密码' }]}
                   >
                     <Input.Password
+                      key={creating ? 'active' : 'hidden'}
                       prefix={<LockOutlined aria-hidden />}
                       autoComplete="new-password"
                       placeholder="代理密码"
