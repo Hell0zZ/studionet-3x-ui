@@ -743,17 +743,15 @@ export default function RelayManager({
                     检测 / 更换 IP
                   </Button>
                 )}
-                {(!r.royal_session || !r.enabled) && (
-                  <DeleteNodeButton
-                    id={r.node_id}
-                    name={r.label}
-                    disableFirst={r.enabled}
-                    busy={busy || checking || applying.has(r.node_id)}
-                    setBusy={setBusy}
-                    setError={setError}
-                    onDeleted={load}
-                  />
-                )}
+                <DeleteNodeButton
+                  id={r.node_id}
+                  name={r.label}
+                  disableFirst={r.enabled}
+                  busy={busy || checking || applying.has(r.node_id)}
+                  setBusy={setBusy}
+                  setError={setError}
+                  onDeleted={load}
+                />
                 <Button
                   icon={<EditOutlined aria-hidden />}
                   disabled={!r.node_id || busy || applying.has(r.node_id) || !r.protocol}
@@ -765,7 +763,6 @@ export default function RelayManager({
                       name: r.label,
                       country: r.country || '',
                       enabled: r.enabled,
-                      royal_session: r.royal_session,
                       type: r.protocol === 'direct' ? 'server_direct' : 'residential',
                     })
                   }

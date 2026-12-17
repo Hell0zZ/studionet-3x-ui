@@ -82,6 +82,33 @@ func TestRoyalStored(t *testing.T) {
 	}
 }
 
+func TestRoyalDeleteDuringProbe(t *testing.T) {
+	for _, next := range []string{"", "Next1234"} {
+		t.Run("session-"+next, func(t *testing.T) {
+			setupBulkDB(t)
+			r := sampleRelay(1)
+			r.Host, r.Port, r.Provider, r.Protocol = "geo.iproyal.com", 12321, "iproyal", "http"
+			r.Password = "mock_country-my_session-Test1234_lifetime-30m"
+			if _, err := r.Create(1, nil); err != nil {
+				t.Fatal(err)
+			}
+			n := studioRequest(t, StudioRequest{}).Nodes[0]
+			a := RoyalAction{Node: n.ID, Current: n.RoyalSession, Next: next}
+			err := a.Run(1, func(RelayRequest) (string, error) {
+				// Another admin deletes the node before the measurement returns.
+				studioRequest(t, StudioRequest{Action: "delete", ID: n.ID, DisableFirst: true})
+				return "192.0.2.5", nil
+			}, func() error {
+				t.Fatal("applied an obsolete session")
+				return nil
+			})
+			if !errors.Is(err, errRoyal) || len(studioRequest(t, StudioRequest{}).Nodes) != 0 {
+				t.Fatal("late result accepted after deletion", err)
+			}
+		})
+	}
+}
+
 func TestRoyalMeasuredExit(t *testing.T) {
 	for _, protocol := range []string{"vless", "shadowsocks"} {
 		t.Run(protocol, func(t *testing.T) {

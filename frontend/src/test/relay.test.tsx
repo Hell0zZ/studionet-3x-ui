@@ -940,7 +940,7 @@ it('only offers switching for saved IPRoyal nodes and links the measured address
   const actions = changeIP.closest('.rl-actions')!;
   expect(
     Array.from(actions.querySelectorAll('button'), (b) => b.textContent?.replace(/\s/g, '')),
-  ).toEqual(['检测/更换IP', '编辑', '分享']);
+  ).toEqual(['检测/更换IP', '删除节点', '编辑', '分享']);
   fireEvent.click(changeIP);
   expect(post).toHaveBeenCalledTimes(1);
   expect(screen.getByText('检测当前 IP')).toBeTruthy();

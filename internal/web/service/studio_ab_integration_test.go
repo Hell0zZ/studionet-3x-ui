@@ -2,6 +2,7 @@ package service
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -24,14 +25,15 @@ import (
 // Each authenticated SOCKS exit redirects to its own TLS marker. Even a working
 // HTTPS connection must reach the right marker to count as a successful relay.
 type abFixture struct {
-	t        *testing.T
-	nodes    []studioItem
-	protocol string
-	target   string
-	trust    *tls.Config
+	t         *testing.T
+	nodes     []studioItem
+	protocol  string
+	target    string
+	trust     *tls.Config
+	royalPort int
 }
 
-func newABFixture(t *testing.T, protocol string) (*abFixture, studioView) {
+func newABFixture(t *testing.T, protocol string, royalNode int) (*abFixture, studioView) {
 	t.Helper()
 	setupBulkDB(t)
 	f := &abFixture{t: t, protocol: protocol}
@@ -46,7 +48,7 @@ func newABFixture(t *testing.T, protocol string) (*abFixture, studioView) {
 		t.Fatal(err)
 	}
 	for i := 1; i <= 5; i++ {
-		f.addNode(i)
+		f.addNode(i, i == royalNode)
 	}
 	server := legacyStudioGrant(t, "server", "main", "", "127.0.0.1")
 	f.nodes = server.Nodes
@@ -56,7 +58,7 @@ func newABFixture(t *testing.T, protocol string) (*abFixture, studioView) {
 	return f, server
 }
 
-func (f *abFixture) addNode(i int) {
+func (f *abFixture) addNode(i int, dynamic bool) {
 	t := f.t
 	t.Helper()
 
@@ -76,8 +78,14 @@ func (f *abFixture) addNode(i int) {
 			}
 		}
 	}
+	port := freeLoopbackPort(t)
 	req := sampleRelay(i)
-	req.Host, req.Port = "127.0.0.1", freeLoopbackPort(t)
+	req.Host, req.Port = "127.0.0.1", port
+	if dynamic {
+		f.royalPort = port
+		req.Host, req.Port, req.Provider = "geo.iproyal.com", 12321, "iproyal"
+		req.Password = "mock_country-my_city-kualalumpur_session-aBcD1234_lifetime-30m_streaming-1"
+	}
 	req.Inbound = "vless"
 	if f.protocol == "ss" {
 		req.Inbound = "shadowsocks"
@@ -85,7 +93,7 @@ func (f *abFixture) addNode(i int) {
 	mock := &xray.Config{
 		LogConfig: []byte(`{"loglevel":"none"}`),
 		InboundConfigs: []xray.InboundConfig{{
-			Tag: "mock", Protocol: "socks", Listen: mustJSON(t, req.Host), Port: req.Port,
+			Tag: "mock", Protocol: "socks", Listen: mustJSON(t, "127.0.0.1"), Port: port,
 			Settings: mustJSON(t, map[string]any{"auth": "password", "accounts": []relayAccount{{User: req.Username, Pass: req.Password}}}),
 		}},
 		OutboundConfigs: mustJSON(t, []any{map[string]any{"tag": "fixture", "protocol": "freedom", "settings": map[string]string{"redirect": marker.Listener.Addr().String()}}}),
@@ -102,6 +110,15 @@ func (f *abFixture) start() {
 	cfg, err := new(XrayService).GetXrayConfig()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if f.royalPort != 0 {
+		// Keep provider settings in the DB but never contact the real gateway.
+		gateway := []byte(`"address":"geo.iproyal.com","port":12321`)
+		local := []byte(fmt.Sprintf(`"address":"127.0.0.1","port":%d`, f.royalPort))
+		if bytes.Count(cfg.OutboundConfigs, gateway) != 1 {
+			t.Fatal("expected one IPRoyal gateway to redirect to loopback")
+		}
+		cfg.OutboundConfigs = bytes.ReplaceAll(cfg.OutboundConfigs, gateway, local)
 	}
 	for i := range cfg.InboundConfigs {
 		in := &cfg.InboundConfigs[i]
@@ -317,7 +334,7 @@ func abDisconnected(t *testing.T, action string, start time.Time, streams ...*ab
 func TestStudioABIsolation(t *testing.T) {
 	for _, protocol := range []string{"vless", "ss"} {
 		t.Run(protocol, func(t *testing.T) {
-			f, server := newABFixture(t, protocol)
+			f, server := newABFixture(t, protocol, 0)
 			// A is restored from storage at startup. B is added to a running core.
 			_, aToken := f.create("A", 1, 2, 3)
 			f.start()
@@ -478,7 +495,7 @@ func TestStudioABIsolation(t *testing.T) {
 func TestStudioAutomaticSubscriptionIsolation(t *testing.T) {
 	for _, protocol := range []string{"vless", "ss"} {
 		t.Run(protocol, func(t *testing.T) {
-			f, server := newABFixture(t, protocol)
+			f, server := newABFixture(t, protocol, 0)
 			_, fixed := f.create("Fixed", 1, 2, 3, 4, 5)
 			auto := studioRequest(t, StudioRequest{Action: "create", Name: "Automatic", Scope: "all_nodes"})
 			var id string
@@ -490,7 +507,7 @@ func TestStudioAutomaticSubscriptionIsolation(t *testing.T) {
 			if id == "" || auto.Token == "" {
 				t.Fatal("missing automatic subscription")
 			}
-			f.addNode(6)
+			f.addNode(6, false)
 			f.nodes = studioRequest(t, StudioRequest{Action: "server"}).Nodes
 			f.start()
 			a := f.feed(auto.Token, 1, 2, 3, 4, 5, 6)

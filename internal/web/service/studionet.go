@@ -574,11 +574,8 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 				l := p.Lines[n.key]
 				if r.Action == "delete" {
 					// Retire listeners only after the whole transaction commits.
-					// A failed deletion must not leave a live static relay disabled.
+					// A failed deletion must not leave a live relay disabled.
 					if r.DisableFirst {
-						if n.RoyalSession != "" || l.RelayProvider == "iproyal" {
-							return errStudio
-						}
 						q := db.Model(&model.Inbound{}).
 							Where("id = ? AND user_id = ? AND node_id IS NULL AND enable = ?", n.InboundID, owner, true).
 							Update("enable", false)

@@ -64,10 +64,7 @@ export const health: Record<string, string> = {
   unknown: '待核验',
   stale: '检测过期',
 };
-type EditableNode = Pick<
-  NodeInfo,
-  'name' | 'type' | 'country' | 'node_id' | 'enabled' | 'royal_session'
-> & {
+type EditableNode = Pick<NodeInfo, 'name' | 'type' | 'country' | 'node_id' | 'enabled'> & {
   inbound: string;
   sni?: string;
 };
@@ -439,9 +436,7 @@ export default function StudioNet({
           )}
           {line?.enabled ? (
             <Typography.Text type="secondary">
-              {line.royal_session
-                ? '如需删除，请先在节点列表停用，再点击「删除节点」。'
-                : '如需删除，请在节点列表点击「删除节点」。'}
+              如需删除，请在节点列表点击「删除节点」。
             </Typography.Text>
           ) : (
             line && (
