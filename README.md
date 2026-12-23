@@ -1,12 +1,39 @@
 # StudioNet · 3x-ui 修改版
 
+**RC9 · 2026 年 12 月 24 日**　[详细安装说明](STUDIONET-DEPLOY.zh-CN.md) · [下载安装包](https://github.com/Hell0zZ/studionet-3x-ui/releases/tag/v2026.12.24-rc9) · [订阅与软路由](STUDIONET-SUBSCRIPTION.zh-CN.md)
+
+在一台 Linux 服务器上管理中转节点和订阅。可以分别创建 VLESS 或 Shadowsocks 节点，用「指定节点」把不同线路分给不同的人，也可以让「全部节点」订阅自动纳入新线路。
+
+## 新服务器一键安装
+
+适用于有 systemd 的 **Debian 12 或 Ubuntu 24.04**，支持 AMD64 和 ARM64。请在目标服务器的 root 终端运行。普通用户先执行 `sudo -i`。需要 `curl`、`iproute2`、`ca-certificates`、`tar` 和 `gzip`。系统缺少工具、服务器无法下载 GitHub 文件、已有旧版或需要升级时，先看[安装指南](STUDIONET-DEPLOY.zh-CN.md)。
+
+```sh
+curl -fsSL --retry 3 https://raw.githubusercontent.com/Hell0zZ/studionet-3x-ui/v2026.12.24-rc9/quick-install.sh -o /root/studionet-rc9-install.sh && sh /root/studionet-rc9-install.sh
+```
+
+1. 安装脚本自动选择架构，校验安装包和镜像，按需安装 Docker。已有 `/opt/studionet` 时停止，不会覆盖数据。
+2. 看到「已就绪」后，在服务器执行 `cat /opt/studionet/first-login`。打开 `url=` 后面的完整地址，用 `user` 和 `password` 登录。每次新装的入口和密码都不同。公网访问请使用 HTTPS 或 SSH 隧道，默认 HTTP 会明文传输密码。
+3. 在「一键中转 → 新建中转」创建节点。在「订阅管理」核对公网地址，创建订阅。放行实际使用的 TCP 端口。面板默认使用 `56630`，建议仅允许管理端和需要同步订阅的设备访问。
+4. 只给他人使用部分节点时，选「指定节点」并分享对应订阅。请勿发送 `first-login`、管理入口或管理员密码。
+
+> **确认版本**　在服务器运行 `docker inspect -f '{{.Config.Image}}' studionet-panel`，标签应为 `studionet:2026.12.24-rc9-amd64` 或 `studionet:2026.12.24-rc9-arm64`。面板显示的 3.12.0 是上游版本。请使用本页的 `quick-install.sh`，仓库中的上游 `install.sh` 和上游更新命令会安装其他版本。
+
+## RC9 更新
+
+- 节点管理支持独立 SS 节点、从 curl 文本导入代理、编辑出站参数、测 DNS 和延迟。分享时可选择 Clash、V2Ray 或 PassWall2。
+- 订阅管理使用独立卡片。新订阅有独立凭据，可按人停用、重置或删除。旧版全量订阅请先阅读[迁移说明](STUDIONET-SUBSCRIPTION.zh-CN.md)。
+- IPRoyal 动态节点支持会话倒计时、换 IP 和可选的 IP 质量检测。查询服务限制访问时显示「质量未知」，详见下文。
+
+## 项目来源
+
 基于 [MHSanaei/3x-ui](https://github.com/MHSanaei/3x-ui/tree/88852ef6fada727768176ea6d7a83e796f4d983d) 3.12.0 修改，遵循 [GPL-3.0](LICENSE)。2026-12-09 修改内容包括一键中转、节点管理、出口国家、手动检测和 StudioNet 软路由订阅。此仓库为独立修改版。上游说明保留在 [README.upstream.md](README.upstream.md)，上游安装命令会安装原版。
 
 ## 住宅节点的出口保护
 
 每个住宅节点只走指定的 SOCKS5 或 HTTP 代理。上游断开时请求失败，面板不会将流量切换到服务器直连。专属路由缺失、被抢占或出站与绑定不符时，受影响的入站停止监听或配置变更被拒绝。独立的「服务器直连」节点仍然可选。不要把它或本地 DIRECT 放进住宅节点的客户端自动切换组。上游服务商实际分配的 IP 仍需单独确认。
 
-RC8 检测到中国大陆 DNS 后立即暂停对应节点，断开已有转发并拒绝新业务。详见[检测、暂停与恢复](STUDIONET-DNS-GUARD.zh-CN.md)。
+从 RC8 起，检测到中国大陆 DNS 后立即暂停对应节点，断开已有转发并拒绝新业务。详见[检测、暂停与恢复](STUDIONET-DNS-GUARD.zh-CN.md)。
 
 ## 一键中转菜单
 
@@ -46,7 +73,7 @@ RC8 检测到中国大陆 DNS 后立即暂停对应节点，断开已有转发�
 
 每份新订阅都有独立的连接凭据，请放行列表中对应的 TCP 端口。停用或删除订阅会断开该订阅的现有连接，其他人仍能使用共用节点。要让所有人停用某个节点，请到「节点管理」关闭它。在节点列表中，动态住宅 IP、静态代理和服务器直连都可以直接点击「删除节点」。启用中的节点选择「停用并删除」，已停用的节点选择「确认删除」。删除会断开该节点的全部连接并将其从所有订阅中移除，已分享的该节点链接也会失效。
 
-旧版全量订阅在升级后继续工作。此前通过旧版全量订阅或节点二维码发出的原始凭据无法按人撤回。详见[授权范围和迁移说明](STUDIONET-SUBSCRIPTION.zh-CN.md)。此功能包含在 dev 分支中，下面固定版本的 RC8 安装包早于该功能。
+旧版全量订阅在升级后继续工作。此前通过旧版全量订阅或节点二维码发出的原始凭据无法按人撤回。详见[授权范围和迁移说明](STUDIONET-SUBSCRIPTION.zh-CN.md)。
 
 ### 从软路由管理动态 IP
 
@@ -64,19 +91,3 @@ RC8 检测到中国大陆 DNS 后立即暂停对应节点，断开已有转发�
 - 识别到 IPRoyal 会话时长时，质量报告与倒计时同时到期。同一会话重复测量相同 IP 不会续期。测 IP、测 DNS 或测延迟发现出口变化后，旧报告立即失效。面板不持续探测，供应商提前换 IP 要等下次测量才能发现。
 - 同一 IP 的原始查询数据最多缓存 10 分钟。未识别到会话时长时，报告沿用原始数据的有效期。查询失败不会延长旧报告。每个节点保留最近测量的报告。关闭开关会清除当前账号的节点质量报告并停止后续自动查询，仍可测 IP、换 IP、手动打开官网。重新开启后需再次测量。
 - 查询串行执行，间隔至少 1 秒。遇到访问限制时暂停查询，收到 429 后至少等待 15 分钟，并尊重更长的 Retry-After。没有后台轮询或自动换 IP。
-
-## 全新安装 RC8
-
-面向 Debian 12 或 Ubuntu 24.04，Linux x86_64 / ARM64，需 root、systemd、curl、ss、可用的 Docker 环境或可安装 Docker 的软件源。先备份并停止旧面板，确认 56630 端口空闲。防火墙保留 SSH，建议限制 56630 的来源地址。安装会使用主机网络，创建独立数据库，无旧节点和模拟节点。不会自动卸载旧面板。
-
-在 root shell 运行以下命令，脚本按 CPU 架构下载固定版本镜像包并校验 SHA256。
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/Hell0zZ/studionet-3x-ui/v2026.12.12-rc8/quick-install.sh -o /root/studionet-rc8-install.sh && sh /root/studionet-rc8-install.sh
-```
-
-安装完成后直接打开显示的 HTTP 链接，用生成的用户名和密码登录。HTTP 会明文传输密码、授权和节点信息，建议在可信网络使用或启用 HTTPS。可在服务器执行 `cat /opt/studionet/first-login` 查看初始信息。请勿公开。
-
-- [安装与回退](STUDIONET-DEPLOY.zh-CN.md)
-- [软路由订阅接口](STUDIONET-SUBSCRIPTION.zh-CN.md)
-- 使用 Dockerfile.studionet 构建。自建镜像包时应更新 quick-install.sh 中的摘要。

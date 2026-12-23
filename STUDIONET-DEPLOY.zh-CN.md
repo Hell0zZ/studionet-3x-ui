@@ -1,62 +1,212 @@
-# StudioNet 2026.12.12-rc8 安装、恢复与验收
+# StudioNet RC9 安装与维护指南
 
-这个候选版基于 3x-ui 3.12.0，提交 88852ef6fada727768176ea6d7a83e796f4d983d 加当前工作区修改。仅支持本机 SQLite、单面板进程、Xray 26.11.9。部署目标为有 systemd 的 Debian 12 或 Ubuntu 24.04，Linux x86_64 或 ARM64。未覆盖其他协议所用的可选 MTProto 等组件。不要用官方安装命令或面板自更新覆盖定制版。
+版本 `2026.12.24-rc9`，基于 3x-ui 3.12.0，内置 Xray 26.11.9。默认使用 Docker 主机网络和本机 SQLite。每台服务器运行一个面板实例。
 
-> RC8 包含[服务器独立暂停节点](STUDIONET-DNS-GUARD.zh-CN.md)。受管节点改经本机套接字转发，请核对依赖客户端源 IP 的日志和策略。
+| 你的情况 | 从哪里开始 |
+| --- | --- |
+| 新服务器，可以访问 GitHub | [一键安装](#quick) |
+| 服务器无法下载 GitHub 文件 | [手动传包](#manual) |
+| 装好了，找不到登录地址或打不开 | [首次登录](#login) · [常见问题](#troubleshooting) |
+| 需要让软路由使用新节点 | [节点与订阅](#nodes) |
+| 已装 StudioNet，想保留节点和订阅 | [升级与回退](#upgrade) |
 
-## 住宅节点的出口保护
+<a id="quick"></a>
+## 1. 新服务器一键安装
 
-每个住宅节点只走指定的 SOCKS5 或 HTTP 代理。上游断开时请求失败，面板不会将流量切换到服务器直连。专属路由缺失、被抢占或出站与绑定不符时，受影响的入站停止监听或配置变更被拒绝。独立的「服务器直连」节点仍然可选。不要把它或本地 DIRECT 放进住宅节点的客户端自动切换组。上游服务商实际分配的 IP 仍需单独确认。
+适用系统为运行 systemd 的 Debian 12 或 Ubuntu 24.04，CPU 为 x86_64 或 aarch64。脚本直接在目标服务器上运行。无需在软路由或个人电脑安装 Docker。
 
-## 首次安装
+### 先检查服务器
 
-在全新主机上使用 root 执行，确认 56630 空闲，建议通过防火墙限制访问来源。按服务器架构选择安装包。
+用 SSH 登录服务器。若已是 root，跳过 `sudo -i`。其余命令在 root 终端逐段执行。
 
 ```sh
-sha256sum -c studionet-2026.12.12-rc8-arm64.tar.gz.sha256 && tar xzf studionet-2026.12.12-rc8-arm64.tar.gz && cd studionet-2026.12.12-rc8-arm64 && sh install-studionet.sh
+sudo -i
 ```
 
-已解压的源码目录也可直接执行 `sudo sh install-studionet.sh`。没有内附镜像时需 Docker BuildKit 和外网下载依赖。优先使用预构建包。固定基础镜像摘要、Go 模块校验和、npm 锁文件和 Xray 压缩包摘要见 Dockerfile.studionet。系统包镜像源会变化，源码重建不保证字节级一致。安装脚本检测已有目录或同名容器并停止，失败保留现场，不自动覆盖。查看启动日志前确认无敏感信息，不把原始日志发到聊天中。
-
-1. 打开安装后输出的 http://服务器IP:56630/随机路径/，用生成的用户名和密码登录。若服务器位于 NAT 后，替换为可达地址。初始信息保存在 /opt/studionet/first-login。
-2. HTTP 会明文传输凭据。可选用 HTTPS，将证书与私钥放入 /opt/studionet/cert，在面板指定 /cert 下对应路径，重启后重新复制订阅地址。
-3. 在「一键中转 → 新建中转」选择 VLESS 或 Shadowsocks（SS），每个节点有一个原始 TCP 端口，每份新订阅每分配一个节点另有一个独立 TCP 端口。SS 使用 AES-128-GCM，仅支持 TCP。老版 PassWall2 可从「复制链接 → PassWall2」导入 SS，使用 ss-local。StudioNet 手机管理 v1.0.9 起支持两种节点，旧版只同步 VLESS。旧版附加 SS 入口已移除，如曾开启，请新建独立 SS 节点并重新分享。创建 SOCKS5 或 HTTP 中转时，按供应商信息选择出口国家。服务器直连免选。历史线路可在「节点管理 → 编辑」补录。系统按节点所选国家自动匹配已有 DNS 策略，无需再设置。未配置时默认 Quad9。公共 DNS 的实际解析地点由服务商路由决定。打开「一键中转 → 订阅管理」，首次设置会从面板系统状态自动识别服务器公网 IP，优先 IPv4，其次 IPv6。确认地址正确后直接创建订阅，首次创建时自动保存识别到的地址。若识别失败请刷新或手动填写。已有地址不会自动替换。多公网 IP、反向代理、NAT 环境需核对实际入口。使用软路由可访问的 HTTP 或 HTTPS 面板地址复制链接。它与订阅地址、实测出口是三个不同字段。新建线路，按需为客户端放行 TCP 端口。在「节点管理 → 编辑」中修改名称或出口国家。所有节点均可在列表中点击「删除节点」。启用中的节点选择「停用并删除」，已停用的节点选择「确认删除」。通用入站页禁止改写或删除受管入站。启停或路由变更可能重启 Xray，其他连接也可能短暂中断。
-4. 在「订阅管理」点击「创建订阅」，填写订阅名称，例如「香港中转01-李明」。软路由用此名称标识来源。默认的「全部节点」会自动纳入新节点，包含服务器直连。需要限制范围时选「指定节点」。请放行列表所示 TCP 端口，新增节点或重置链接后核对新端口。停用或删除新建的订阅会立即断开该订阅的现有连接，其他订阅不受影响。旧版全量订阅或单独分享的节点凭据已发给他人时，需停用旧节点并重建才能收回这些凭据。详见[订阅协议](STUDIONET-SUBSCRIPTION.zh-CN.md)。
-5. 首次启用和配置变化后检测一次。也可在「一键中转 → 节点管理」点击「实测 DNS 地区」单独复检或点击「批量检测」。IPRoyal 单独复检直接执行。普通线路与批量任务在下一轮调度开始，每 30 秒处理队列，每次尝试最长 22 秒，最多四条线路并发。失败后间隔 1 秒重试，最多重试 2 次，成功即停止。普通错误连续 3 次失败才显示异常。明确的中国大陆 DNS 结果会立即停止重试并暂停节点。检查 1.1.1.1 的 HTTPS trace 以及指定 DoH 下的随机 TXT 查询，两者都经节点所选的 VLESS 或 SS 入站和对应出站。观察来源为 [dnscheck.tools](https://dnscheck.tools/help) 的 FROM 记录。外部服务可见出口或递归解析器地址，Anycast 和定位误差需人工核对。检测只供排障，不核对出口 IP 归属，不锁定出口 IP。其他地区与手选国家不符时只提醒。服务端封锁受管线路普通 53 和 UDP，客户端须按协议转发 DoH，不能对每个应用的自带 DNS 作保证。
-
-## 备份与回退
-
-创建、专用删除前自动备份 SQLite 到 db/studio-backups，包含配置、节点身份和授权摘要，目录 0700、文件 0600，保留最近五份。只在本机受限目录保存，离机先加密。证书和手机绑定需另备。回滚前确认备份时间点，恢复旧库有恢复旧令牌的可能，先隔离管理网络并轮换。
-
-升级前执行以下操作，使用可信的 age 公钥，保管对应私钥。命令在 Linux root shell 中运行，需要安装 age。请确保磁盘空间充足，并核验解密结果。
 ```sh
-set -eu
-set -o pipefail
+cat /etc/os-release
+uname -m
+ps -p 1 -o comm=
+df -h /opt /var
+```
+
+如果系统缺少基础工具，先运行下面的命令。脚本会按需从系统软件源安装 `docker.io` 和 `openssl`。如果已有 Docker，可用 `docker info` 确认服务正常。
+
+```sh
+apt-get update && apt-get install -y ca-certificates curl iproute2 tar gzip openssl
+```
+
+确认下面的端口检查没有输出。若已安装原版 3x-ui，先安排迁移并确认已有数据已备份。脚本不会卸载旧面板，也不会把原版数据库导入新面板。若存在 `/opt/studionet`，直接看[升级步骤](#upgrade)，不要删除该目录来绕过检查。
+
+```sh
+ss -H -ltn 'sport = :56630'
+```
+
+### 执行安装
+
+```sh
+curl -fsSL --retry 3 https://raw.githubusercontent.com/Hell0zZ/studionet-3x-ui/v2026.12.24-rc9/quick-install.sh -o /root/studionet-rc9-install.sh && sh /root/studionet-rc9-install.sh
+```
+
+脚本识别架构，下载固定版本的压缩包，比对内置 SHA-256 后解压，再校验内含的 Docker 镜像。安装会创建 `studionet-panel` 容器和 `/opt/studionet` 数据目录。看到「已就绪」后转到[首次登录](#login)。下载过程需要访问 GitHub 及其下载域名。校验失败时停止安装，重新下载并核对版本，不要跳过校验。
+
+<a id="manual"></a>
+## 2. 服务器无法直接从 GitHub 下载
+
+在能正常访问 GitHub 的电脑打开 [RC9 发布页](https://github.com/Hell0zZ/studionet-3x-ui/releases/tag/v2026.12.24-rc9)。按服务器上 `uname -m` 的结果下载同一行的两个文件。不要选择页面自动生成的 Source code。
+
+| 服务器架构 | 安装包 | 校验文件 |
+| --- | --- | --- |
+| x86_64 | [AMD64 安装包](https://github.com/Hell0zZ/studionet-3x-ui/releases/download/v2026.12.24-rc9/studionet-2026.12.24-rc9-amd64.tar.gz) | [AMD64 SHA-256](https://github.com/Hell0zZ/studionet-3x-ui/releases/download/v2026.12.24-rc9/studionet-2026.12.24-rc9-amd64.tar.gz.sha256) |
+| aarch64 | [ARM64 安装包](https://github.com/Hell0zZ/studionet-3x-ui/releases/download/v2026.12.24-rc9/studionet-2026.12.24-rc9-arm64.tar.gz) | [ARM64 SHA-256](https://github.com/Hell0zZ/studionet-3x-ui/releases/download/v2026.12.24-rc9/studionet-2026.12.24-rc9-arm64.tar.gz.sha256) |
+
+用 SFTP 或 SCP 将两个文件传到服务器的同一个空目录。以下命令在该目录执行。安装包已含镜像，不需要从 Docker Hub 下载镜像。没有系统软件源的服务器要事先装好 Docker 和第 1 节所列工具。
+
+```sh
+case "$(uname -m)" in
+  x86_64) arch=amd64 ;;
+  aarch64) arch=arm64 ;;
+  *) echo '不支持的架构' && exit 1 ;;
+esac
+name=studionet-2026.12.24-rc9-$arch
+sha256sum -c "$name.tar.gz.sha256" && tar xzf "$name.tar.gz" && cd "$name"
+```
+
+确认校验输出为 `OK`，且当前目录中有 `studionet-image.tar`。新服务器继续执行下方命令。升级已有 StudioNet 时请跳过此命令，保留解压目录供[升级步骤](#upgrade)使用。
+
+```sh
+sh install-studionet.sh
+```
+
+<a id="login"></a>
+## 3. 首次登录与验收
+
+```sh
+docker inspect -f '{{.State.Status}} {{.Config.Image}}' studionet-panel
+cat /opt/studionet/first-login
+```
+
+第一条应显示 `running` 和 `studionet:2026.12.24-rc9-amd64` 或 `studionet:2026.12.24-rc9-arm64`。第二条只在自己的服务器上查看，切勿贴到公开聊天、工单或截图中。
+
+| 字段 | 使用方法 |
+| --- | --- |
+| `url` | 复制等号后的完整地址，保留随机路径和末尾的斜杠 |
+| `user` | 登录用户名 |
+| `password` | 初始密码。登录后修改，文件中的初始值不会跟随更新 |
+
+默认入口格式为 `http://服务器地址:56630/随机路径/`。若输出的是私网地址，只将地址部分换成可达的服务器公网 IP 或域名。机器位于 NAT 后时，需在上游做相应的端口映射。面板显示的上游版本 3.12.0 与定制版镜像标签 RC9 可以同时存在。
+
+### 访问和端口
+
+| 用途 | 放行范围 |
+| --- | --- |
+| SSH | 保留现有 SSH 端口和管理员访问，避免把自己锁在外面 |
+| TCP 56630 | 直接访问面板或同步订阅的来源地址。经 HTTPS 反向代理时按实际入口放行 |
+| 节点与订阅 TCP 端口 | 根据「节点管理」和「订阅管理」中显示的端口逐个放行。新建或重置订阅后再次核对 |
+
+云厂商安全组和服务器防火墙都需要核对。脚本不替你修改防火墙。HTTP 会明文传输账号、密码和订阅信息。公网使用建议配置 HTTPS，证书可放入 `/opt/studionet/cert`，在面板填写容器内的 `/cert/文件名`。也可用 SSH 隧道管理面板。
+
+例如在电脑上执行下列命令，替换示例用户名、主机名及 SSH 端口，保持该终端打开。浏览器把原 URL 的主机和端口改为 `127.0.0.1:15663`，保留原随机路径。此地址仅供本机登录，不能直接给软路由订阅。
+
+```sh
+ssh -N -L 127.0.0.1:15663:127.0.0.1:56630 -p 22 user@server.example.com
+```
+
+<a id="nodes"></a>
+## 4. 新建中转和订阅
+
+1. 登录后打开「一键中转 → 新建中转」，填写标签。入站选 VLESS 或 Shadowsocks，每个节点使用一种入站协议。SS 使用 AES-128-GCM，仅支持 TCP。
+2. 出站选 SOCKS5、HTTP 或服务器直连。代理节点可粘贴服务商提供的代理文本或 curl 命令，核对主机、端口、账号、出口国家和 IP 类型。直连节点使用服务器自身的公网出口。
+3. 在「节点管理」核对启用状态，按需点「实测 DNS 地区」或「测延迟」。手动检查动态住宅 IP 会产生代理流量。质量显示「未知」时只表示暂未取得有效报告，不能据此判定线路故障。
+4. 在「订阅管理」确认公网地址。点击「创建订阅」并命名。默认「全部节点」会包含以后新增的节点和服务器直连。仅分享部分节点时务必选「指定节点」。每个新订阅都会分配独立端口和凭据。
+5. 将对应订阅链接粘贴到软路由的「StudioNet 手机管理」，保存并立即同步。订阅入口必须能从软路由访问。建议使用 v1.0.13 或更新的插件以使用动态节点操作。链接同时授予范围内动态节点的相关操作权限，换 IP 会影响共用该节点的其他订阅。
+6. 验收时核对订阅名、节点名、出口国家和实际端口，选一台测试设备确认出口。若需要按人撤销授权，请使用独立订阅。二维码、原始节点分享链接、旧版全量授权的限制见[订阅协议](STUDIONET-SUBSCRIPTION.zh-CN.md)。
+
+### 出口与 DNS 保护
+
+每个住宅节点只走指定的 SOCKS5 或 HTTP 代理。代理故障时请求失败。需要保持这个约束时，不要在客户端设置直连或其他出口作为故障回退。检测到中国大陆 DNS 后，服务器独立暂停受影响的节点。恢复条件见[检测、暂停与恢复](STUDIONET-DNS-GUARD.zh-CN.md)。
+
+<a id="troubleshooting"></a>
+## 5. 常见问题
+
+| 现象 | 处理方法 |
+| --- | --- |
+| `curl: command not found`、找不到 `ss` | 返回第 1 节安装基础工具 |
+| 下载失败或超时 | 核对服务器时间、DNS、访问 GitHub 的网络和剩余磁盘，或用第 2 节手动传包 |
+| 提示目录或容器已存在 | 运行 `docker ps -a --filter name=studionet-panel`，保留现有数据，先查原实例 |
+| 端口已占用 | 用 `ss -ltnp 'sport = :56630'` 找出占用者，不要直接停止不明服务 |
+| 页面打不开或返回 404 | 检查随机路径、容器状态、入口地址、NAT、安全组和防火墙 |
+| 已登录但看不到「一键中转」 | 对照第 3 节的镜像标签。上游安装命令或面板自更新可能覆盖定制版 |
+| 订阅能同步但节点连不上 | 核对订阅专用端口、启用状态、DNS 暂停状态和上游代理可用性 |
+| 启动检查失败 | 查看 `docker logs --tail 80 studionet-panel`，不要公开未经脱敏的日志。保留数据目录排查 |
+
+面板重启命令为 `docker restart studionet-panel`，会中断现有连接。初始登录文件在初始化阶段生成，不代表服务已就绪。若地址或密码已修改，请以当前设置为准。
+
+<a id="upgrade"></a>
+## 6. 已有 StudioNet 的升级与回退
+
+以下仅适用于同机、同目录布局的 Docker 版 StudioNet。先按第 2 节下载并解压 RC9，进入对应架构的解压目录。升级期间连接会中断。请确认旧容器名为 `studionet-panel`，没有同名历史备份或 `studionet-previous`、`studionet-failed` 容器。下列代码在 **同一个 root Bash 终端** 中执行，先备份再切换。按架构设置新镜像名。
+
+```bash
+case "$(uname -m)" in
+  x86_64) NEW_IMAGE=studionet:2026.12.24-rc9-amd64 ;;
+  aarch64) NEW_IMAGE=studionet:2026.12.24-rc9-arm64 ;;
+  *) echo '不支持的架构' && exit 1 ;;
+esac
+sha256sum -c studionet-image.tar.sha256 && docker load -i studionet-image.tar
+docker image inspect "$NEW_IMAGE" --format '{{.Architecture}}'
+```
+
+确认镜像导入成功。备份示例使用 `age`，请先准备好自己的加密公钥 `AGE_RECIPIENT` 和对应私钥文件路径 `AGE_KEY`，不要将私钥发给他人。若缺少这些信息，请先完成备份准备，再停止服务。
+
+备份包含数据库（含凭据）、证书和初始登录信息，确保备份介质受控。检查下面的备份文件路径未被占用。先校验可以解密，再切换容器。若备份命令失败，先运行 `docker start studionet-panel` 恢复原服务并排查，勿继续升级。
+
+```bash
+set -euo pipefail
 umask 077
+: "${AGE_RECIPIENT:?请设置备份公钥}" "${AGE_KEY:?请设置私钥文件路径}"
+command -v age
+test -r "$AGE_KEY"
+test ! -e /root/studionet-before-rc9.tar.gz.age
 docker stop studionet-panel
-docker inspect --format '{{.Image}}' studionet-panel > /root/studionet-image-id
-tar -C /opt -czf - studionet/db studionet/cert | age -r "$AGE_RECIPIENT" -o /root/studionet-before.tar.gz.age
-age -d -i "$AGE_KEY" /root/studionet-before.tar.gz.age | tar tzf - >/dev/null
+tar -C /opt -czf - studionet | age -r "$AGE_RECIPIENT" -o /root/studionet-before-rc9.tar.gz.age
+age -d -i "$AGE_KEY" /root/studionet-before-rc9.tar.gz.age | tar tzf - >/dev/null
+```
+
+备份校验成功后，保留旧容器并启动新版本。不要让两个面板同时写入同一数据库。
+
+```bash
 docker rename studionet-panel studionet-previous
+docker run -d --name studionet-panel --network host --restart unless-stopped \
+  -v /opt/studionet/db:/etc/x-ui -v /opt/studionet/cert:/cert:ro "$NEW_IMAGE"
+docker inspect -f '{{.State.Status}} {{.Config.Image}}' studionet-panel
 ```
-从新版本解压目录校验并载入镜像。把 NEW_IMAGE 设为该版本标签。旧容器保持停止，不可同时挂载同一数据库。
-```sh
-sha256sum -c studionet-image.tar.sha256
-docker load -i studionet-image.tar
-docker run -d --name studionet-panel --network host --restart unless-stopped -v /opt/studionet/db:/etc/x-ui -v /opt/studionet/cert:/cert:ro "$NEW_IMAGE"
-```
-检查旧 server_id、node_id、授权状态、线路出口和 DNS。失败时停止新容器并改名隔离，移走新数据，恢复旧镜像配套数据。
-```sh
-docker stop studionet-panel
-docker rename studionet-panel studionet-failed
+
+用原地址和账号登录，核对订阅名称、节点、授权、端口和出口。旧全量授权与独立订阅的区别见[迁移说明](STUDIONET-SUBSCRIPTION.zh-CN.md)。将订阅链接发给别人前请确认分配范围。
+
+### 需要回退时
+
+只在上面的切换已经执行、旧容器确实叫 `studionet-previous` 并已验证加密备份时使用。恢复后，备份时间点之后的修改不会出现在旧库中，先前已撤销的凭据可能重新生效。请先限制外部访问，再核对授权。
+
+```bash
+set -euo pipefail
+: "${AGE_KEY:?请设置私钥文件路径}"
+docker inspect studionet-previous >/dev/null
+age -d -i "$AGE_KEY" /root/studionet-before-rc9.tar.gz.age | tar tzf - >/dev/null
+if docker container inspect studionet-panel >/dev/null 2>&1; then
+  docker stop studionet-panel
+  docker rename studionet-panel studionet-failed
+fi
 mv /opt/studionet "/opt/studionet.failed.$(date +%s)"
-age -d -i "$AGE_KEY" /root/studionet-before.tar.gz.age | tar -xzf - -C /opt
+age -d -i "$AGE_KEY" /root/studionet-before-rc9.tar.gz.age | tar -xzf - -C /opt
 chmod 700 /opt/studionet
 docker rename studionet-previous studionet-panel
 docker start studionet-panel
 ```
-同机恢复使用相同数据目录与镜像，不设置克隆变量。若改用单个自动备份，务必停机并移走原数据库和对应 WAL、SHM，复制备份为 db/x-ui.db，权限 0600，再启动复核。
 
-新机器推荐全新安装。刻意克隆旧库时，首次 docker run 添加 `-e STUDIONET_CLONE_FROM=原服务器UUID`，先隔离公网。系统重建 server_id，清空所有聚合授权、入口和检测画像，联合身份改变。相同来源重复启动不再次清除。克隆仍包含原面板账户、静态代理和入站凭据，需更换面板密钥、证书与线路凭据后才能开放。不要原样复制整机上线。
+### 备份与停用
 
-卸载时运行 `docker stop studionet-panel && docker rm studionet-panel`，数据目录和加密备份保留。检查无其他程序使用镜像后可单独删除镜像。旧系统迁移前不要停用现有业务，先以两台隔离测试机和两部手机完成联测。
+- 创建节点和专用删除前，系统会在 `/opt/studionet/db/studio-backups` 自动备份 SQLite，最近五份仅覆盖数据库。证书、登录记录和软路由绑定还需单独保护。
+- 每台新服务器建议独立安装，不要直接复制整机和旧数据库，以免共用身份或泄露订阅。
+- 临时停用用 `docker stop studionet-panel`，恢复用 `docker start studionet-panel`。若确定卸载，可在备份并停止后执行 `docker rm studionet-panel`，保留 `/opt/studionet` 中的数据。
+- 如需从源码构建，请在本版源码根目录检查 `Dockerfile.studionet`，确保 Docker BuildKit 和外网下载可用。新机可执行 `sh install-studionet.sh`。缺少内附镜像时脚本会在本机编译，所需时间和磁盘通常更多。
