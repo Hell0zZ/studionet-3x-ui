@@ -12,11 +12,23 @@ import (
 
 func dynamicFixture(t *testing.T, inbound string) (RelayRequest, studioView) {
 	t.Helper()
+	return dynamicFixtureProvider(t, inbound, "iproyal")
+}
+
+func dynamicFixtureProvider(t *testing.T, inbound, provider string) (RelayRequest, studioView) {
+	t.Helper()
 	setupBulkDB(t)
 	r := royalQualityRelay()
 	r.Inbound = inbound
 	if inbound == "shadowsocks" {
 		r.Protocol = "http"
+	}
+	if provider == "ipdunar" {
+		r.Protocol, r.Host, r.Port, r.Provider = "socks", "gate.ipdunar.com", 7777, provider
+		if inbound == "vless" {
+			r.Protocol, r.Host = "socks5h", "as.ipdunar.com"
+		}
+		r.Username, r.Password = "ipdunar_demo-type-mob-region-any-session-mock1234-sesstime-15", "fake-only"
 	}
 	if _, err := r.Create(1, nil); err != nil {
 		t.Fatal(err)
@@ -54,10 +66,17 @@ func rejectDynamic(t *testing.T, req StudioDynamicRequest, token string) error {
 }
 
 func TestStudioDynamicSharedNode(t *testing.T) {
+	for _, provider := range []string{"iproyal", "ipdunar"} {
+		t.Run(provider, func(t *testing.T) {
+			testDynamicSharedNode(t, provider)
+		})
+	}
+}
+func testDynamicSharedNode(t *testing.T, provider string) {
 	for _, inbound := range []string{"vless", "shadowsocks"} {
 		for _, action := range []string{"check", "rotate"} {
 			t.Run(inbound+"/"+action, func(t *testing.T) {
-				r, v := dynamicFixture(t, inbound)
+				r, v := dynamicFixtureProvider(t, inbound, provider)
 				n := v.Nodes[0]
 				server, token := v.Grants[0].ID, v.Token
 				other, otherToken := selectedGrant(t, 1, n.ID)
@@ -99,12 +118,20 @@ func TestStudioDynamicSharedNode(t *testing.T) {
 				probes, applies := 0, 0
 				got, err := req.Run(token, true, func(owner int, candidate RelayRequest) (string, *ipquality.Report, error) {
 					probes++
-					session := candidate.RoyalSession()
-					if session == "" || (session != n.RoyalSession) != (action == "rotate") {
+					session, original := candidate.RoyalSession(), r.RoyalSession()
+					if provider == "ipdunar" {
+						session, original = candidate.IPDunarSession(), r.IPDunarSession()
+						want.Username = strings.Replace(r.Username, "-session-"+original, "-session-"+session, 1)
+						if strings.ToLower(session) != session {
+							t.Fatal("expected lowercase session")
+						}
+					} else {
+						want.Password = strings.Replace(r.Password, original, session, 1)
+					}
+					if session == "" || (session != original) != (action == "rotate") {
 						t.Fatal("unexpected session change")
 					}
-					want.Password = strings.Replace(r.Password, n.RoyalSession, session, 1)
-					if owner != 1 || candidate.Password != want.Password || candidate.Username != r.Username ||
+					if owner != 1 || candidate.Password != want.Password || candidate.Username != want.Username ||
 						candidate.Host != r.Host || candidate.Port != r.Port || candidate.Protocol != r.Protocol || candidate.Country != r.Country {
 						t.Fatal("probe used the wrong proxy, country or credentials")
 					}
@@ -122,8 +149,8 @@ func TestStudioDynamicSharedNode(t *testing.T) {
 				}
 				wire := string(mustJSON(t, []any{status, got, after.Dynamic, otherAfter.Dynamic}))
 				for _, secret := range []string{r.Host, r.Username, r.Password, n.RoyalSession, want.RoyalSession(), token, otherToken,
-					n.royalHash, n.credentials.UUID, n.credentials.Password, `"connection"`, `"password"`, `"uuid"`} {
-					if secret != "" && strings.Contains(wire, secret) {
+					"ipdunar", "iproyal", "ip2location", "fraud_score", "quality_source", r.IPDunarSession(), want.IPDunarSession(), n.royalHash, n.credentials.UUID, n.credentials.Password, `"connection"`, `"password"`, `"uuid"`} {
+					if secret != "" && strings.Contains(strings.ToLower(wire), strings.ToLower(secret)) {
 						t.Fatal("dynamic API exposed credentials, a session or an outbound hash")
 					}
 				}
@@ -168,13 +195,25 @@ func TestStudioDynamicLegacyOwnerBoundary(t *testing.T) {
 }
 
 func TestStudioDynamicAuthorization(t *testing.T) {
-	r, v := dynamicFixture(t, "vless")
+	for _, provider := range []string{"iproyal", "ipdunar"} {
+		t.Run(provider, func(t *testing.T) {
+			testDynamicAuthorization(t, provider)
+		})
+	}
+}
+func testDynamicAuthorization(t *testing.T, provider string) {
+	r, v := dynamicFixtureProvider(t, "vless", provider)
 	n := v.Nodes[0]
 	first := dynamicRow(t, v.Token)
 	if first.Dynamic == nil {
 		t.Fatal("missing dynamic node")
 	}
-	r.Label, r.Password = "second", strings.Replace(r.Password, n.RoyalSession, "Test5678", 1)
+	r.Label = "second"
+	if provider == "ipdunar" {
+		r.Username = strings.Replace(r.Username, "mock1234", "mock5678", 1)
+	} else {
+		r.Password = strings.Replace(r.Password, n.RoyalSession, "Test5678", 1)
+	}
 	if _, err := r.Create(1, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +298,14 @@ func TestStudioDynamicAbortedProbe(t *testing.T) {
 }
 
 func TestStudioDynamicRevokeDuringApply(t *testing.T) {
-	r, v := dynamicFixture(t, "shadowsocks")
+	for _, provider := range []string{"iproyal", "ipdunar"} {
+		t.Run(provider, func(t *testing.T) {
+			testDynamicRevokeDuringApply(t, provider)
+		})
+	}
+}
+func testDynamicRevokeDuringApply(t *testing.T, provider string) {
+	r, v := dynamicFixtureProvider(t, "shadowsocks", provider)
 	n := v.Nodes[0]
 	_, otherToken := selectedGrant(t, 1, n.ID)
 	before := dynamicRow(t, otherToken)
@@ -403,7 +449,14 @@ func TestStudioDynamicExcludesStaticAndDirect(t *testing.T) {
 }
 
 func TestStudioDynamicStaticOverride(t *testing.T) {
-	r, v := dynamicFixture(t, "vless")
+	for _, provider := range []string{"iproyal", "ipdunar"} {
+		t.Run(provider, func(t *testing.T) {
+			testDynamicStaticOverride(t, provider)
+		})
+	}
+}
+func testDynamicStaticOverride(t *testing.T, provider string) {
+	r, v := dynamicFixtureProvider(t, "vless", provider)
 	n := v.Nodes[0]
 	before := dynamicRow(t, v.Token)
 	if before.Dynamic == nil {
@@ -421,7 +474,14 @@ func TestStudioDynamicStaticOverride(t *testing.T) {
 }
 
 func TestStudioDynamicDNSPause(t *testing.T) {
-	r, v := dynamicFixture(t, "vless")
+	for _, provider := range []string{"iproyal", "ipdunar"} {
+		t.Run(provider, func(t *testing.T) {
+			testDynamicDNSPause(t, provider)
+		})
+	}
+}
+func testDynamicDNSPause(t *testing.T, provider string) {
+	r, v := dynamicFixtureProvider(t, "vless", provider)
 	n := v.Nodes[0]
 	if err := storeObservation(1, n, Observation{Fingerprint: n.fp, IP: n.IP, Resolver: "192.0.2.3",
 		ResolverCountry: "CN", Checked: time.Now().UTC().Format(time.RFC3339)}); err != nil {

@@ -518,10 +518,10 @@ export default function Subscriptions({
           }
         />
       ))}
-      {nodes.some((node) => node.royal_session && !node.royal_session.startsWith('ipdunar:')) && (
+      {nodes.some((node) => node.royal_session) && (
         <div className="sn-sharing-note">
           <InfoCircleOutlined aria-hidden />
-          订阅用户可在软路由查看 IPRoyal 节点质量和更换 IP。换 IP 会影响共用该节点的所有人。
+          订阅用户可在软路由查看动态节点质量和更换 IP。换 IP 会影响共用该节点的所有人。
         </div>
       )}
       {draft && (

@@ -2,13 +2,13 @@
 set -eu
 umask 077
 repo=Hell0zZ/studionet-3x-ui
-version=2026.12.24-rc10
+version=2026.12.24-rc11
 [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ] || { echo '请在目标 Linux 主机上以 root 运行'; exit 1; }
 . /etc/os-release
 case "$ID:$VERSION_ID" in debian:12|ubuntu:24.04) ;; *) echo '此版本仅验证 Debian 12 / Ubuntu 24.04 部署条件'; exit 1;; esac
 case "$(uname -m)" in
- x86_64) arch=amd64; sha=53b8997847cf6649207adb16a59fa70132c349c839281f37b02856f62b70057e;;
- aarch64) arch=arm64; sha=4bb5ad15b7a61427ccf575746bdf73d2e078c0187a0160bf36c749414ac3a2a1;;
+ x86_64) arch=amd64; sha=6f3e1fe7604687de1cf2b9883531db2b2448da143ba531f200bcb3a14a54c841;;
+ aarch64) arch=arm64; sha=ff254591f6db3f5874f3a31afdc2753a475d39c0f3ff1218b622e687665c9bbe;;
  *) echo 'CPU 架构不支持'; exit 1;;
 esac
 [ ! -e /opt/studionet ] && [ ! -L /opt/studionet ] || { echo '已有 StudioNet 目录，未覆盖'; exit 1; }

@@ -63,7 +63,9 @@ health=ready 表示已启用且入站、出站、运行配置满足发布条件�
 
 ## 软路由查看质量及手动换 IP
 
-原订阅链接不变。插件在订阅 GET 请求中额外发送 `X-StudioNet-Features: dynamic-ip-v1`。旧客户端不发送此头，快照不增加字段。支持 IPRoyal 会话的住宅节点提供 `dynamic_ip`，仅包含 `can_check`、`can_rotate`、`version`、`lifetime_minutes`、`expires_at`、`quality_result` 和 `quality_expires_at`。普通静态节点、服务器直连、其他服务商和没有可更换会话号的节点没有此字段。旧全量订阅中其他面板账号的节点也不提供此操作。
+原订阅链接不变。插件在订阅 GET 请求中额外发送 `X-StudioNet-Features: dynamic-ip-v1`。旧客户端不发送此头，快照不增加字段。支持 IPRoyal 或 ipdunar 会话的住宅节点提供 `dynamic_ip`，仅包含 `can_check`、`can_rotate`、`version`、`lifetime_minutes`、`expires_at`、`quality_result` 和 `quality_expires_at`。普通静态节点、服务器直连、其他服务商和没有可更换会话号的节点没有此字段。旧全量订阅中其他面板账号的节点也不提供此操作。
+
+原版 RC10 不为 ipdunar 下发动态操作能力。服务端升级至 RC11 后，请手动同步一次订阅或等待原定同步。插件只按 `dynamic_ip.can_check` 和 `dynamic_ip.can_rotate` 显示可用操作，未下发时不开放；不判断服务商、不生成会话号。换 IP 只更新所选节点，所有共享该节点的订阅同时受影响。
 
 操作使用订阅 URL 去掉片段后追加 `/ip`，即 `POST /studionet/v1/nodes/ip`，保留面板的随机路径前缀。发送同一订阅的 `Authorization: Bearer …` 和 `Content-Type: application/json`。禁止重定向，URL、日志、浏览器和请求体不得携带订阅令牌。HTTP 传输会暴露令牌，建议使用 HTTPS。反向代理需透传授权和功能请求头并禁用缓存。
 

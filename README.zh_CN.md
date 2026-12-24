@@ -1,4 +1,4 @@
-> **安装 StudioNet RC10**　请使用[本仓库首页的一键命令](README.md)或[分步安装指南](STUDIONET-DEPLOY.zh-CN.md)。以下是保留的上游 3x-ui 中文说明，其中的安装和更新命令会安装原版。
+> **安装 StudioNet RC11**　请使用[本仓库首页的一键命令](README.md)或[分步安装指南](STUDIONET-DEPLOY.zh-CN.md)。以下是保留的上游 3x-ui 中文说明，其中的安装和更新命令会安装原版。
 
 [English](/README.md) | [فارسی](/README.fa_IR.md) | [العربية](/README.ar_EG.md) | [中文](/README.zh_CN.md) | [Español](/README.es_ES.md) | [Русский](/README.ru_RU.md) | [Türkçe](/README.tr_TR.md)
 

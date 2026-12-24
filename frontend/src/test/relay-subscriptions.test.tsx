@@ -134,19 +134,22 @@ it('does not advertise ready nodes in a disabled subscription as available', asy
   expect(nodeRow('李明', '线路2').getByText(/中国大陆 DNS/)).toBeTruthy();
 });
 
-it('explains shared IP changes without exposing a provider session or restricting assignments', async () => {
-  const shared = nodes.map((n) =>
-    n.node_id === 'node-3' ? { ...n, royal_session: 'Test0123' } : n,
-  );
-  vi.spyOn(HttpUtil, 'post').mockResolvedValue(
-    new Msg(true, '', { ...main, Nodes: shared, Grants: [a, b] }),
-  );
-  subscriptions();
-  await screen.findByText(/换 IP 会影响共用该节点的所有人/);
-  expect(nodeRow('李明', '线路3').getByText('32103')).toBeTruthy();
-  expect(nodeRow('张三', '线路3').getByText('32203')).toBeTruthy();
-  expect(screen.queryByText(/Test0123/)).toBeNull();
-});
+it.each(['Test0123', 'ipdunar:' + 'x'.repeat(43)])(
+  'explains shared IP changes without exposing a provider session or restricting assignments, case %#',
+  async (revision) => {
+    const shared = nodes.map((n) =>
+      n.node_id === 'node-3' ? { ...n, royal_session: revision } : n,
+    );
+    vi.spyOn(HttpUtil, 'post').mockResolvedValue(
+      new Msg(true, '', { ...main, Nodes: shared, Grants: [a, b] }),
+    );
+    subscriptions();
+    await screen.findByText(/换 IP 会影响共用该节点的所有人/);
+    expect(nodeRow('李明', '线路3').getByText('32103')).toBeTruthy();
+    expect(nodeRow('张三', '线路3').getByText('32203')).toBeTruthy();
+    expect(document.body.textContent).not.toContain(revision);
+  },
+);
 
 it('creates a subscription before any nodes exist and includes new nodes on refresh', async () => {
   const empty = { ...main, Nodes: [], Grants: [], PreviewNodes: [] };

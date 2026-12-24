@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -56,7 +57,7 @@ var (
 // replacing a session already changed by another subscriber or the panel.
 // Never expose an outbound hash, session ID or provider credentials.
 func studioDynamicStatus(n studioItem, g model.StudioGrant, enabled bool) *StudioDynamicStatus {
-	if n.Kind != "residential" || !royalID.MatchString(n.RoyalSession) || n.royalHash == "" || !inScope(g, n.studioRow) || !g.Enabled {
+	if n.Kind != "residential" || !supportedDynamicSession(n.RoyalSession) || n.royalHash == "" || !inScope(g, n.studioRow) || !g.Enabled {
 		return nil
 	}
 	mac := hmac.New(sha256.New, dynamicVersionKey)
@@ -196,13 +197,15 @@ func (r StudioDynamicRequest) Run(token string, running bool, probe func(int, Re
 	if r.Action == "rotate" {
 		for a.Next == "" || a.Next == a.Current {
 			a.Next = rand.Text()[:8]
+			if dunarRefPattern.MatchString(a.Current) {
+				a.Next = strings.ToLower(a.Next)
+			}
 		}
 	}
 	// The owner may revoke, reassign or disable access while the network
 	// request is in progress. Check again in the transaction that writes
 	// the result, and roll back a rotation if revoked during application.
-	nextSession := a.Next
-	a.authorize = func(tx *gorm.DB, applied bool) error {
+	a.authorize = func(tx *gorm.DB, appliedRef string) error {
 		grant, live, e := r.read(tx, token, running)
 		if e != nil {
 			return e
@@ -210,8 +213,9 @@ func (r StudioDynamicRequest) Run(token string, running bool, probe func(int, Re
 		if grant.Owner != g.Owner || live.InboundID != n.InboundID {
 			return ErrDynamicForbidden
 		}
-		if applied {
-			if !live.Enabled || live.PausedAt != "" || live.RoyalSession != nextSession {
+		// The committed ipdunar revision is opaque, unlike the raw candidate ID.
+		if appliedRef != "" {
+			if !live.Enabled || live.PausedAt != "" || live.RoyalSession != appliedRef {
 				return ErrDynamicStale
 			}
 			return nil

@@ -231,8 +231,11 @@ func TestRoyalIPDunarRotation(t *testing.T) {
 			if old.IPDunarRef != n.RoyalSession || strings.Contains(string(mustJSON(t, old)), "test1234") {
 				t.Fatal("wrong or exposed revision")
 			}
-			if studioDynamicStatus(n, model.StudioGrant{Enabled: true, Scope: "all"}, true) != nil {
-				t.Fatal("admin action exposed to subscriber")
+			if d := studioDynamicStatus(n, model.StudioGrant{Enabled: true, Scope: "all"}, true); d == nil || strings.Contains(string(mustJSON(t, d)), old.IPDunarRef) {
+				t.Fatal("missing capability or exposed administrative revision")
+			}
+			if studioDynamicStatus(n, model.StudioGrant{Enabled: true, Scope: "selected", Filter: "another-node"}, true) != nil {
+				t.Fatal("capability exposed outside granted nodes")
 			}
 			a := RoyalAction{Node: n.ID, Current: old.IPDunarRef}
 			if err := a.Run(1, func(in RelayRequest) (string, error) {

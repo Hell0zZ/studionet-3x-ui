@@ -18,6 +18,14 @@ import (
 )
 
 var royalID = regexp.MustCompile("^[A-Za-z0-9]{8}$")
+var dunarRefPattern = regexp.MustCompile("^ipdunar:[A-Za-z0-9_-]{43}$")
+
+// Subscription capabilities must only use recognized server-generated references.
+// They are not session IDs to accept from the router or send back to it.
+func supportedDynamicSession(ref string) bool {
+	return royalID.MatchString(ref) || dunarRefPattern.MatchString(ref)
+}
+
 var errRoyal = errors.New("节点或会话已变化，请刷新后重试")
 
 func (r RelayRequest) royalGateway() bool {
@@ -85,7 +93,7 @@ type RoyalAction struct {
 	Next    string `form:"next"`
 	// Subscription operations revalidate the grant and node in the same
 	// transaction as the write. The administrator flow authenticates separately.
-	authorize func(tx *gorm.DB, applied bool) error
+	authorize func(tx *gorm.DB, appliedRef string) error
 }
 
 func (a RoyalAction) read(tx *gorm.DB, owner int) (model.StudioBinding, string, RelayRequest, error) {
@@ -93,7 +101,7 @@ func (a RoyalAction) read(tx *gorm.DB, owner int) (model.StudioBinding, string, 
 	fail := func() (model.StudioBinding, string, RelayRequest, error) {
 		return model.StudioBinding{}, "", RelayRequest{}, errRoyal
 	}
-	if a.Current == "" || (a.authorize != nil && !royalID.MatchString(a.Current)) || state.read(tx, owner, a.Node) != nil {
+	if a.Current == "" || (a.authorize != nil && !supportedDynamicSession(a.Current)) || state.read(tx, owner, a.Node) != nil {
 		return fail()
 	}
 	r := state.upstream
@@ -113,7 +121,7 @@ func (a RoyalAction) saveExit(owner int, expected model.StudioBinding, ip string
 	defer studioLock.Unlock()
 	return studioDB().Transaction(func(tx *gorm.DB) error {
 		if a.authorize != nil {
-			if err := a.authorize(tx, a.Next != ""); err != nil {
+			if err := a.authorize(tx, a.Next); err != nil {
 				return err
 			}
 		}
@@ -179,7 +187,7 @@ func (a RoyalAction) begin(owner int) (model.StudioBinding, string, RelayRequest
 	if a.authorize != nil {
 		studioLock.Lock()
 		defer studioLock.Unlock()
-		if err := a.authorize(db, false); err != nil {
+		if err := a.authorize(db, ""); err != nil {
 			return model.StudioBinding{}, "", RelayRequest{}, err
 		}
 	}
@@ -243,7 +251,7 @@ func (a RoyalAction) RunWithQuality(owner int, probe func(RelayRequest) (string,
 			from, to := b.OutboundHash, hash
 			if !rollback {
 				if a.authorize != nil {
-					if denied = a.authorize(tx, false); denied != nil {
+					if denied = a.authorize(tx, ""); denied != nil {
 						return denied
 					}
 				}
