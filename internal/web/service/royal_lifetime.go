@@ -12,7 +12,27 @@ import (
 
 var royalLifetime = regexp.MustCompile(`_lifetime-([1-9]|[1-5][0-9])m(_|$)`)
 
+var dunarLifetime = regexp.MustCompile("-sesstime-([1-9][0-9]{0,3})(-|$)")
+
+func (r RelayRequest) dunarWithoutLifetime() string {
+	if strings.Count(r.Username, "-sesstime-") != 1 {
+		return r.Username
+	}
+	return dunarLifetime.ReplaceAllString(r.Username, "$2")
+}
+
 func (r RelayRequest) royalMinutes() int {
+	if r.IPDunarSession() != "" {
+		if strings.Count(r.Username, "-sesstime-") != 1 {
+			return 0
+		}
+		m := dunarLifetime.FindStringSubmatch(r.Username)
+		if m == nil {
+			return 0
+		}
+		minutes, _ := strconv.Atoi(m[1])
+		return minutes
+	}
 	if r.RoyalSession() == "" || strings.Count(r.Password, "_lifetime-") != 1 {
 		return 0
 	}
@@ -28,6 +48,10 @@ func (r RelayRequest) royalMinutes() int {
 // single recognized lifetime option. Missing, added and removed options
 // are supported without treating malformed or duplicate options as valid.
 func (r RelayRequest) onlyRoyalLifetimeChanged(next RelayRequest) bool {
+	if r.IPDunarSession() != "" {
+		return r.Protocol == next.Protocol && r.Host == next.Host && r.Port == next.Port && r.Password == next.Password &&
+			r.Username != next.Username && next.IPDunarSession() != "" && r.dunarWithoutLifetime() == next.dunarWithoutLifetime()
+	}
 	if r.Protocol != next.Protocol || r.Host != next.Host || r.Port != next.Port ||
 		r.Username != next.Username || r.Password == next.Password {
 		return false
@@ -112,7 +136,7 @@ var royalPreviews = struct {
 }{byKey: make(map[string]royalPreview)}
 
 func (r RelayRequest) previewKey(owner int) string {
-	return digest(strings.Join([]string{strconv.Itoa(owner), r.Protocol, r.Username, r.Password}, "\x00"))
+	return digest(strings.Join([]string{strconv.Itoa(owner), r.Protocol, strings.ToLower(r.Host), strconv.Itoa(r.Port), r.Username, r.Password}, "\x00"))
 }
 
 func (r RelayRequest) RememberRoyalPreview(owner int, ip string, at time.Time) {
@@ -121,7 +145,7 @@ func (r RelayRequest) RememberRoyalPreview(owner int, ip string, at time.Time) {
 
 func (r RelayRequest) RememberRoyalQuality(owner int, ip string, at time.Time, report *ipquality.Report) {
 	minutes := r.royalMinutes()
-	if owner <= 0 || ip == "" || r.RoyalSession() == "" {
+	if owner <= 0 || ip == "" || (r.RoyalSession() == "" && r.IPDunarSession() == "") {
 		return
 	}
 	knownLifetime := minutes > 0

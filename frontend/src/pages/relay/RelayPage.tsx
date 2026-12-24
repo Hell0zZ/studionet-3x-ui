@@ -38,7 +38,6 @@ import {
 } from 'antd';
 import Royal from './Royal';
 import { useQualitySetting } from './QualitySwitch';
-import { countries } from './countries';
 import CountrySelect from './CountrySelect';
 import { HttpUtil } from '@/utils';
 import './relay.css';
@@ -49,7 +48,13 @@ import { missingShareAddress, readShareAddress } from './publicAddress';
 import { shareNode, type RelayNode } from './share';
 import IPTypeTag, { IPTypeSelect } from './IPTypeTag';
 import {
-  parseProxy,
+  importProxy,
+  ipdunarGateway,
+  ipdunarInfo,
+  providerOptions,
+  proxyOptions,
+  remoteDNSHint,
+  type Provider,
   proxyIPType,
   royalGateway,
   royalSession,
@@ -107,7 +112,8 @@ export function RelayContent() {
   const ipType = manualType ?? detected;
   const protocol = Form.useWatch('protocol', form);
   const inbound = Form.useWatch('inbound', form);
-  const [provider, setProvider] = useState('auto');
+  const [provider, setProvider] = useState<Provider>('');
+  const dunar = provider !== 'generic' && ipdunarInfo(host, port, username);
   const direct = protocol === 'direct';
   const share = result ? shareNode(result, result.server) : null;
   const [parsed, setParsed] = useState(false);
@@ -115,7 +121,7 @@ export function RelayContent() {
   if (!creating && result) setResult(null);
   function reset() {
     form.resetFields();
-    setProvider('auto');
+    setProvider('');
     setManualType(undefined);
     setParsed(false);
     setResult(null);
@@ -125,23 +131,27 @@ export function RelayContent() {
     // Remount the password input so a previous reveal cannot expose the new value.
     form.resetFields(['password']);
     setError('');
-    const proxy = parseProxy(raw, setError);
+    const data = importProxy(raw, provider, setError, 'create', protocol);
     setManualType(undefined);
-    setParsed(Boolean(proxy));
-    form.setFieldsValue(proxy || { host: '', port: null, username: '', password: '' });
-    if (proxy && /^http:\/\//i.test(raw.trim())) form.setFieldValue('protocol', 'http');
-    const code =
-      provider !== 'generic' && proxy?.protocol
-        ? /(?:^|_)country-([a-z]{2})(?:_|$)/i.exec(proxy.password)?.[1].toUpperCase()
-        : undefined;
-    const country = countries.find((item) => item.value === code);
-    // Clear a previous import's country, but keep a manually selected country.
-    if (country || importedCountry.current) form.setFieldValue('country', country?.value);
+    setParsed(Boolean(data));
+    form.setFieldsValue(data?.proxy ?? { host: '', port: null, username: '', password: '' });
+    if (data) setProvider(data.provider);
+    const country = data?.country;
+    if (country !== undefined || importedCountry.current)
+      form.setFieldValue('country', country || undefined);
     importedCountry.current = Boolean(country);
     setResult(null);
   }
   async function create(data: Record<string, unknown>) {
     if (busy || testing) return;
+    if (
+      !direct &&
+      provider === 'ipdunar' &&
+      !ipdunarGateway(String(data.host), Number(data.port))
+    ) {
+      setError('ipdunar 请使用 as.ipdunar.com:7777 或 gate.ipdunar.com:7777。');
+      return;
+    }
     if (
       !direct &&
       provider === 'iproyal' &&
@@ -161,7 +171,7 @@ export function RelayContent() {
         ? { protocol: 'direct', inbound, label: '服务器直连' }
         : {
             ...data,
-            ...(provider === 'auto' ? {} : { provider }),
+            ...(provider && { provider }),
             ...(manualType && { ip_type: manualType }),
             inbound,
           };
@@ -171,7 +181,7 @@ export function RelayContent() {
         setParsed(false);
         form.resetFields();
         form.setFieldValue('inbound', inbound);
-        setProvider('auto');
+        setProvider('');
         setManualType(undefined);
         setResult({
           ...msg.obj,
@@ -205,7 +215,9 @@ export function RelayContent() {
         : host
           ? (host.includes(':') ? '[' + host + ']' : host) + (port ? ':' + port : '')
           : '等待填写代理地址',
-      detail: direct ? '不经过上游代理' : protocol === 'http' ? 'HTTP' : 'SOCKS5',
+      detail: direct
+        ? '不经过上游代理'
+        : (proxyOptions.find((o) => o.value === protocol)?.label ?? 'SOCKS5'),
     },
   ];
   return (
@@ -293,7 +305,7 @@ export function RelayContent() {
                 ]}
               />
             </Form.Item>
-            <div className="rl-pair">
+            <div className="rl-pair rl-outbound">
               {direct ? (
                 <Form.Item label="节点名称" htmlFor="direct-name">
                   <Input id="direct-name" value="服务器直连" readOnly />
@@ -317,16 +329,15 @@ export function RelayContent() {
                 <Radio.Group
                   optionType="button"
                   buttonStyle="solid"
-                  options={[
-                    { label: 'SOCKS5', value: 'socks' },
-                    { label: 'HTTP', value: 'http' },
-                    { label: '服务器直连', value: 'direct' },
-                  ]}
+                  options={[...proxyOptions, { label: '服务器直连', value: 'direct' }]}
                 />
               </Form.Item>
             </div>
             {!direct && (
               <>
+                {protocol === 'socks5h' && (
+                  <Typography.Paragraph type="secondary">{remoteDNSHint}</Typography.Paragraph>
+                )}
                 <div className="rl-import">
                   <label htmlFor="relay-source">快速导入</label>
                   <Select
@@ -334,11 +345,7 @@ export function RelayContent() {
                     value={provider}
                     onChange={setProvider}
                     className="rl-provider"
-                    options={[
-                      { value: 'auto', label: '服务商 · 自动识别' },
-                      { value: 'iproyal', label: 'IPRoyal 动态住宅' },
-                      { value: 'generic', label: '其他服务商（通用）' },
-                    ]}
+                    options={providerOptions}
                   />
                   <IPTypeSelect
                     detected={detected}
@@ -363,12 +370,17 @@ export function RelayContent() {
                       <div className="rl-formats">
                         <code>Host:Port:Username:Password</code>
                         <code>Username:Password@Host:Port</code>
+                        <code>as.ipdunar.com:7777@user:pass</code>
+                        <code>socks5://user:pass@host:port</code>
+                        <code>socks5h://user:pass@host:port</code>
                         <code>http://user:pass@host:port</code>
                         <code>curl -x http://user:pass@host:port</code>
                         <code>curl -x socks5://user:pass@host:port</code>
                         <code>curl --proxy 'http://host:port' --proxy-user 'user:pass'</code>
                         <code>curl --proxy 'socks5h://host:port' --proxy-user 'user:pass'</code>
-                        <span>socks5 和 socks5h 均按 SOCKS5 导入，沿用现有 DNS 设置。</span>
+                        <span>
+                          socks5h:// 或 curl --socks5-hostname 会选中 SOCKS5H。{remoteDNSHint}
+                        </span>
                       </div>
                     }
                   >
@@ -400,6 +412,9 @@ export function RelayContent() {
                     </span>
                   )}
                 </div>
+                {dunar && (
+                  <Typography.Paragraph type="secondary">{dunar.summary}</Typography.Paragraph>
+                )}
                 <div className="rl-address">
                   <Form.Item
                     name="country"
@@ -460,7 +475,7 @@ export function RelayContent() {
                   />
                 )}
                 {provider !== 'generic' && ipType !== 'static' && (
-                  <Royal lock={setTesting} qualitySetting={qualitySetting} />
+                  <Royal provider={provider} lock={setTesting} qualitySetting={qualitySetting} />
                 )}
               </>
             )}
@@ -568,7 +583,13 @@ export function RelayContent() {
                     ? '直连节点使用当前服务器的出口 IP。'
                     : '住宅线路只走指定代理。代理故障时连接会失败，不会自动切换到服务器直连。'}
                 </p>
-                <p>请放行对应 TCP 端口。在「节点管理」中可检测出口 IP、DNS 地区和网络延迟。</p>
+                <p>
+                  请放行对应 TCP 端口。在「节点管理」中可检测
+                  {(result?.protocol ?? protocol) === 'socks5h'
+                    ? '出口 IP 和网络延迟'
+                    : '出口 IP、DNS 地区和网络延迟'}
+                  。
+                </p>
               </div>
             </div>
           </Card>

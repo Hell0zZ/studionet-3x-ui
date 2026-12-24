@@ -8,13 +8,25 @@ import {
 import { Alert, Button, Checkbox, Input, Select, Typography } from 'antd';
 import { useRef, useState } from 'react';
 import { HttpUtil } from '@/utils';
-import { countries } from './countries';
-import { parseProxy, proxyIPType, royalGateway, royalLifetime, royalSession } from './parse';
+import {
+  importProxy,
+  ipdunarGateway,
+  ipdunarInfo,
+  type Provider,
+  providerOptions,
+  proxyOptions,
+  type ProxyProtocol,
+  remoteDNSHint,
+  proxyIPType,
+  royalGateway,
+  royalLifetime,
+  royalSession,
+} from './parse';
 
 type ProxyInfo = {
   revision: string;
-  protocol: 'socks' | 'http';
-  provider: '' | 'generic' | 'iproyal';
+  protocol: ProxyProtocol;
+  provider: Provider;
   host: string;
   port: number;
   username: string;
@@ -74,6 +86,8 @@ export function useProxyEdit() {
     else if (!draft.username || draft.username.includes(':')) issue = '请填写有效的代理用户名。';
     else if (!draft.password.trim()) issue = '请填写代理密码。';
     else if (/[\p{Cc}\u2028\u2029]/u.test(draft.password)) issue = '代理密码不能含换行或控制字符。';
+    else if (draft.provider === 'ipdunar' && !ipdunarGateway(draft.host, draft.port))
+      issue = 'ipdunar 请使用 as.ipdunar.com:7777 或 gate.ipdunar.com:7777。';
     else if (
       draft.provider === 'iproyal' &&
       (!royalGateway(draft.host, draft.port) ||
@@ -133,24 +147,15 @@ export default function ProxyEditor({
   };
   function fill(raw: string) {
     if (!draft || !raw) return;
-    const proxy = parseProxy(raw, setImportError);
-    if (!proxy) return;
-    const royal = royalGateway(proxy.host, proxy.port);
-    const provider = !royal && draft.provider === 'iproyal' ? '' : draft.provider;
-    const protocol =
-      proxy.protocol === 'socks'
-        ? 'socks'
-        : proxy.protocol === 'http' || /^http:\/\//i.test(raw.trim())
-          ? 'http'
-          : draft.protocol;
+    const data = importProxy(raw, draft.provider, setImportError, 'edit', draft.protocol);
+    if (!data) return;
+    const { proxy, provider, country } = data;
+    const protocol = proxy.protocol ?? draft.protocol;
     update({ ...proxy, protocol, provider });
-    const code =
-      royal && provider !== 'generic'
-        ? /(?:^|_)country-([a-z]{2})(?:_|$)/i.exec(proxy.password)?.[1].toUpperCase()
-        : undefined;
-    onImport(countries.find((c) => c.value === code)?.value);
+    onImport(country);
   }
 
+  const dunar = draft.provider !== 'generic' && ipdunarInfo(draft.host, draft.port, draft.username);
   const timed =
     !fixed &&
     draft.provider !== 'generic' &&
@@ -180,11 +185,7 @@ export default function ProxyEditor({
           disabled={disabled}
           value={draft.provider}
           onChange={(provider) => update({ provider })}
-          options={[
-            { value: '', label: '服务商 · 自动识别' },
-            { value: 'iproyal', label: 'IPRoyal 动态住宅' },
-            { value: 'generic', label: '其他服务商（通用）' },
-          ]}
+          options={providerOptions}
         />
       </div>
       <Input.Password
@@ -202,6 +203,7 @@ export default function ProxyEditor({
         }}
         onChange={(e) => fill(e.target.value)}
       />
+      {dunar && <Typography.Text type="secondary">{dunar.summary}</Typography.Text>}
       <div className="rl-proxy-address">
         <div>
           <label htmlFor="sn-protocol">出站协议</label>
@@ -210,10 +212,7 @@ export default function ProxyEditor({
             aria-label="出站协议"
             disabled={disabled}
             value={draft.protocol}
-            options={[
-              { label: 'SOCKS5', value: 'socks' },
-              { label: 'HTTP', value: 'http' },
-            ]}
+            options={proxyOptions}
             onChange={(protocol) => update({ protocol })}
           />
         </div>
@@ -246,6 +245,9 @@ export default function ProxyEditor({
           />
         </div>
       </div>
+      {draft.protocol === 'socks5h' && (
+        <Typography.Text type="secondary">{remoteDNSHint}</Typography.Text>
+      )}
       <div className="rl-proxy-accounts">
         <div>
           <label htmlFor="sn-proxy-username">用户名</label>

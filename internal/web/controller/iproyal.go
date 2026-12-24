@@ -19,18 +19,26 @@ import (
 func royalProxy(r service.RelayRequest) *url.URL {
 	// An unsaved preview has no StudioLine yet. Respect the same manual
 	// overrides as saved nodes before contacting the provider.
-	if (r.IPType != "" && r.IPType != "auto" && r.IPType != "dynamic") ||
-		(r.Provider != "" && r.Provider != "iproyal") {
+	if r.IPType != "" && r.IPType != "auto" && r.IPType != "dynamic" {
 		return nil
 	}
-	if r.RoyalSession() == "" || len(r.Username) == 0 || len(r.Username) > 255 || len(r.Password) > 255 || strings.ContainsAny(r.Username, ":\r\n") || strings.ContainsAny(r.Password, "\r\n") {
+	host := "geo.iproyal.com:12321"
+	if r.IPDunarSession() != "" {
+		host = "gate.ipdunar.com:7777"
+		if strings.EqualFold(r.Host, "as.ipdunar.com") {
+			host = "as.ipdunar.com:7777"
+		}
+	} else if (r.Provider != "" && r.Provider != "iproyal") || r.RoyalSession() == "" {
 		return nil
 	}
-	scheme := map[string]string{"socks": "socks5h", "http": "http"}[r.Protocol]
+	if len(r.Password) == 0 || len(r.Username) == 0 || len(r.Username) > 255 || len(r.Password) > 255 || strings.ContainsAny(r.Username, ":\r\n") || strings.ContainsAny(r.Password, "\r\n") {
+		return nil
+	}
+	scheme := map[string]string{"socks": "socks5h", "socks5h": "socks5h", "http": "http"}[r.Protocol]
 	if scheme == "" {
 		return nil
 	}
-	return &url.URL{Scheme: scheme, Host: "geo.iproyal.com:12321", User: url.UserPassword(r.Username, r.Password)}
+	return &url.URL{Scheme: scheme, Host: host, User: url.UserPassword(r.Username, r.Password)}
 }
 
 // The pasted command never controls the destination or the upstream host.
@@ -73,6 +81,7 @@ func (a *XraySettingController) royalQuality(c *gin.Context) {
 }
 
 type royalInfo struct {
+	IPDunarRef     string            `json:"ipdunar_ref,omitempty"`
 	QualitySource  *ipquality.Source `json:"quality_source"`
 	IP             string            `json:"ip"`
 	ServerTime     int64             `json:"server_time"`
@@ -89,7 +98,7 @@ func (a *XraySettingController) iproyal(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8192)
 	user := session.GetLoginUser(c)
 	if user == nil || c.ShouldBind(&r) != nil || royalProxy(r) == nil {
-		jsonObj(c, nil, errors.New("请检查 IPRoyal 地址、端口和会话"))
+		jsonObj(c, nil, errors.New("请检查动态代理地址、端口和会话"))
 		return
 	}
 	start := time.Now()
@@ -117,6 +126,7 @@ func (a *XraySettingController) savedRoyal(c *gin.Context) {
 		if e != nil {
 			return "", nil, e
 		}
+		info.IPDunarRef = r.IPDunarRef()
 		if action.Next != "" && service.StudioBackup() != nil {
 			return "", nil, errors.New("无法备份，未更换会话")
 		}
@@ -133,7 +143,7 @@ func (a *XraySettingController) savedRoyal(c *gin.Context) {
 func royalLookup(parent context.Context, owner int, r service.RelayRequest) (*royalInfo, error) {
 	proxy := royalProxy(r)
 	if proxy == nil {
-		return nil, errors.New("无效的 IPRoyal 配置")
+		return nil, errors.New("无效的动态代理配置")
 	}
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()

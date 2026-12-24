@@ -81,6 +81,7 @@ it('fills HTTP and SOCKS5 curl imports, preserving session credentials and clear
   for (const [scheme, label] of [
     ['http', 'HTTP'],
     ['socks5', 'SOCKS5'],
+    ['socks5h', 'SOCKS5H'],
   ]) {
     paste(
       'curl -v -x ' +
@@ -106,7 +107,7 @@ it('fills HTTP and SOCKS5 curl imports, preserving session credentials and clear
   paste(
     "curl --proxy 'socks5h://static.example:1337' --proxy-user 'demo-3:pass3' https\\://check.example",
   );
-  expect(screen.getByRole('radio', { name: 'SOCKS5', checked: true })).toBeTruthy();
+  expect(screen.getByRole('radio', { name: 'SOCKS5H', checked: true })).toBeTruthy();
   expect(screen.getByDisplayValue('pass3').getAttribute('type')).toBe('password');
   expect((source as HTMLInputElement).value).toBe('');
   expect(post).not.toHaveBeenCalled();
@@ -118,7 +119,7 @@ it('fills HTTP and SOCKS5 curl imports, preserving session credentials and clear
         label: 'relay-01',
         inbound: 'vless',
         country: 'TH',
-        protocol: 'socks',
+        protocol: 'socks5h',
         host: 'static.example',
         port: 1337,
         username: 'demo-3',
@@ -1115,6 +1116,8 @@ it.each([
       }
       const lookup = qualitySource.url + ip;
       expect((await screen.findByText(/实测出口 192/)).closest('a')?.href).toBe(lookup);
+      if (next && ip === previous.exit_ip)
+        expect(screen.getByText(/会话已更换，但出口 IP 与上次相同/)).toBeTruthy();
       expect(screen.getByText(ip + ' ↗').closest('a')?.href).toBe(lookup);
       expect(screen.getByText('IPRoyal · ' + (next || row.royal_session))).toBeTruthy();
       expect(!!screen.queryByText('198.51.100.1')).toBe(reuseDNS);
@@ -1315,4 +1318,80 @@ it('submits SS direct without any saved upstream fields', async () => {
     { silent: true },
   );
   post.mockRestore();
+});
+
+it('manually changes a disabled ipdunar SS node and reuses the refreshed revision without enabling it', async () => {
+  const row = { ...sampleRow, inbound: 'shadowsocks', enabled: false, ip_type: 'dynamic' };
+  let revision = 'ipdunar:before';
+  let ip = '192.0.2.1';
+  const get = vi
+    .spyOn(HttpUtil, 'get')
+    .mockImplementation(async () => new Msg(true, '', [{ ...row, ipdunar_ref: revision }]));
+  const post = vi.spyOn(HttpUtil, 'post').mockImplementation(async (path, data) => {
+    if (path.endsWith('/session')) {
+      if ((data as { next: string }).next) {
+        revision = 'ipdunar:after';
+        ip = '198.51.100.9';
+      }
+      return new Msg(true, '', { ip, ipdunar_ref: revision, quality_enabled: false });
+    }
+    return new Msg(true, '', {
+      Running: true,
+      Nodes: [
+        {
+          node_id: row.node_id,
+          health: 'disabled',
+          exit_ip: ip,
+          royal_session: revision,
+          royal_minutes: 30,
+          royal_expires_at: Date.now() + 1800000,
+        },
+      ],
+      quality_source: qualitySource,
+    });
+  });
+  try {
+    renderWithProviders(<RelayPage />);
+    fireEvent.click(screen.getByText('节点管理'));
+    const button = await screen.findByText('检测 / 更换 IP');
+    expect(button.closest('button')?.disabled).toBe(false);
+    expect(screen.getByText('ipdunar · 动态会话')).toBeTruthy();
+    fireEvent.click(button);
+    expect(screen.queryByText(/ipdunar:before/)).toBeNull();
+    const field = screen.getByLabelText<HTMLInputElement>(/新会话号/);
+    const first = field.value;
+    expect(first).toMatch(/^[a-z0-9]{8}$/);
+    fireEvent.click(screen.getByText('随机生成'));
+    expect(field.value).not.toBe(first);
+    fireEvent.change(field, { target: { value: 'bad' } });
+    expect(screen.getByText('检测并更换IP').closest('button')?.disabled).toBe(true);
+    fireEvent.change(field, { target: { value: 'next1234' } });
+    fireEvent.click(screen.getByText('检测并更换IP'));
+    await screen.findByText(/实测出口 198/);
+    expect(post).toHaveBeenCalledWith(
+      '/panel/api/xray/relay/iproyal/session',
+      { node: row.node_id, current: 'ipdunar:before', next: 'next1234' },
+      { silent: true },
+    );
+    await waitFor(() =>
+      expect(screen.getByText('检测当前 IP').closest('button')?.disabled).toBe(false),
+    );
+    expect(screen.getByText('会话已更换，出口 IP 已变化。')).toBeTruthy();
+    expect(screen.getByText('198.51.100.9 ↗').closest('a')?.href).toBe(
+      qualitySource.url + '198.51.100.9',
+    );
+    fireEvent.click(screen.getByText('检测当前 IP'));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/panel/api/xray/relay/iproyal/session',
+        { node: row.node_id, current: 'ipdunar:after', next: '' },
+        { silent: true },
+      ),
+    );
+    expect(post.mock.calls.some(([path]) => path.includes('setEnable'))).toBe(false);
+    expect(screen.queryByText(/ipdunar:after/)).toBeNull();
+  } finally {
+    get.mockRestore();
+    post.mockRestore();
+  }
 });

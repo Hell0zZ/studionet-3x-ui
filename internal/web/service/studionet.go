@@ -126,6 +126,7 @@ type studioRow struct {
 }
 type studioItem struct {
 	studioRow
+	remoteDNS                                    bool
 	Quality                                      *ipquality.Report `json:"quality,omitempty"`
 	RoyalSession                                 string            `json:"royal_session,omitempty"`
 	RoyalMinutes                                 int               `json:"royal_minutes,omitempty"`
@@ -141,6 +142,16 @@ type studioItem struct {
 	royalHash                                    string
 	inbound                                      model.Protocol
 }
+
+// Keep dns.provider for v1 routers, which still send pre-resolved IPs.
+// It is not the upstream SOCKS resolver and must not drive a SOCKS5H probe.
+func (n studioItem) probePolicy() Policy {
+	if n.remoteDNS {
+		return Policy{}
+	}
+	return n.DNS
+}
+
 type studioView struct {
 	QualitySource        *ipquality.Source `json:"quality_source,omitempty"`
 	QualityEnabled       bool              `json:"quality_enabled"`
@@ -393,13 +404,14 @@ func (p profile) studioItems(db *gorm.DB, rows []model.Inbound, running bool) ([
 				n.IP = l.LastExit
 			}
 			req := routes.relayRequest(target)
+			n.remoteDNS = req.Protocol == relaySOCKS5H
 			if session := req.providerSession(l); session != "" {
 				n.royalHash = b.OutboundHash
 				n.RoyalSession = session
 				n.RoyalMinutes = req.royalMinutes()
 			}
 		}
-		n.fp = l.probeFingerprint(&in, &c, creds.Method, routes.outbounds[target], n.DNS)
+		n.fp = l.probeFingerprint(&in, &c, creds.Method, routes.outbounds[target], n.probePolicy())
 		if queued, ok := manualProbes.Load(n.ID); ok {
 			n.Checking = queued == n.fp
 			if !n.Checking {
@@ -567,7 +579,7 @@ func (p profile) editStudioLine(db *gorm.DB, owner int, n studioItem, r StudioRe
 	if l.Country != n.Country {
 		l.Quality = nil
 	}
-	if l.Country != n.Country || p.policy(l) != n.DNS {
+	if l.Country != n.Country || (!n.remoteDNS && p.policy(l) != n.DNS) {
 		l.invalidateProbe()
 	}
 	return nil
@@ -617,8 +629,8 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 				return errStudio
 			}
 			if p.Policies[r.Country] != policy {
-				for _, l := range p.Lines {
-					if l != nil && l.Country == r.Country {
+				for _, n := range v.Nodes {
+					if l := p.Lines[n.key]; !n.remoteDNS && l != nil && l.Country == r.Country {
 						l.invalidateProbe()
 					}
 				}

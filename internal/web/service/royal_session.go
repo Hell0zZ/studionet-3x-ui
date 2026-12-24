@@ -1,6 +1,9 @@
 package service
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/netip"
@@ -10,16 +13,15 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/ipquality"
-	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 var royalID = regexp.MustCompile("^[A-Za-z0-9]{8}$")
-var errRoyal = errors.New("IPRoyal 节点或会话已变化，请刷新后重试")
+var errRoyal = errors.New("节点或会话已变化，请刷新后重试")
 
 func (r RelayRequest) royalGateway() bool {
-	return strings.EqualFold(r.Host, "geo.iproyal.com") && r.Port == 12321 && (r.Protocol == "socks" || r.Protocol == "http")
+	return strings.EqualFold(r.Host, "geo.iproyal.com") && r.Port == 12321 && (r.Protocol == "socks" || r.Protocol == relaySOCKS5H || r.Protocol == "http")
 }
 
 func (r RelayRequest) RoyalSession() string {
@@ -33,12 +35,48 @@ func (r RelayRequest) RoyalSession() string {
 	}
 	return id
 }
-func (r RelayRequest) providerSession(l *StudioLine) string {
-	// Legacy nodes predate the selector. Only infer a provider for the exact gateway.
-	if l == nil || l.IPTypeOverride == "static" || (l.RelayProvider != "" && l.RelayProvider != "iproyal") {
+
+// IPDunarSession recognizes only an unambiguous username option on a known gateway.
+func (r RelayRequest) IPDunarSession() string {
+	if (r.Provider != "" && r.Provider != "ipdunar") || r.Port != 7777 ||
+		(r.Protocol != "socks" && r.Protocol != relaySOCKS5H) ||
+		(!strings.EqualFold(r.Host, "as.ipdunar.com") && !strings.EqualFold(r.Host, "gate.ipdunar.com")) ||
+		!strings.HasPrefix(r.Username, "ipdunar_") || strings.Count(strings.ToLower(r.Username), "-session-") != 1 {
 		return ""
 	}
-	return r.RoyalSession()
+	_, rest, _ := strings.Cut(r.Username, "-session-")
+	id, _, _ := strings.Cut(rest, "-")
+	if !royalID.MatchString(id) {
+		return ""
+	}
+	return id
+}
+
+// Use a revision instead of publishing any part of the ipdunar username.
+// A lifetime-only edit does not create a new session.
+func (r RelayRequest) IPDunarRef() string {
+	if r.IPDunarSession() == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, proxyRevisionKey)
+	_ = json.NewEncoder(mac).Encode([]any{"ipdunar", r.Protocol, strings.ToLower(r.Host), r.Port, r.dunarWithoutLifetime(), r.Password})
+	return "ipdunar:" + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (r RelayRequest) providerSession(l *StudioLine) string {
+	if l == nil || l.IPTypeOverride == "static" {
+		return ""
+	}
+	// Legacy nodes predate the selector. Only infer a provider for the exact gateway.
+	if l.RelayProvider == "" || l.RelayProvider == "ipdunar" {
+		if ref := r.IPDunarRef(); ref != "" {
+			return ref
+		}
+	}
+	if l.RelayProvider == "" || l.RelayProvider == "iproyal" {
+		return r.RoyalSession()
+	}
+	return ""
 }
 
 type RoyalAction struct {
@@ -51,30 +89,20 @@ type RoyalAction struct {
 }
 
 func (a RoyalAction) read(tx *gorm.DB, owner int) (model.StudioBinding, string, RelayRequest, error) {
-	var b model.StudioBinding
-	var s model.Setting
-	var cfg xray.Config
-	var in model.Inbound
-	fail := func() (model.StudioBinding, string, RelayRequest, error) { return b, "", RelayRequest{}, errRoyal }
-	if owner <= 0 || a.Node == "" || !royalID.MatchString(a.Current) || tx.First(&b, "node = ?", a.Node).Error != nil ||
-		tx.First(&in, "id = ? AND user_id = ? AND tag = ? AND node_id IS NULL", b.Inbound, owner, b.Tag).Error != nil ||
-		tx.First(&s, "key = ?", "xrayTemplateConfig").Error != nil || json.Unmarshal([]byte(UnwrapXrayTemplateConfig(s.Value)), &cfg) != nil {
+	var state relayProxyState
+	fail := func() (model.StudioBinding, string, RelayRequest, error) {
+		return model.StudioBinding{}, "", RelayRequest{}, errRoyal
+	}
+	if a.Current == "" || (a.authorize != nil && !royalID.MatchString(a.Current)) || state.read(tx, owner, a.Node) != nil {
 		return fail()
 	}
-	p, e := getProfile(tx, owner)
-	if e != nil {
+	r := state.upstream
+	line := state.profile.Lines[a.Node]
+	if r.providerSession(line) != a.Current {
 		return fail()
 	}
-	routes, e := parseStudioRoutes(&cfg)
-	if e != nil || !routes.validBinding(b) {
-		return fail()
-	}
-	r := routes.relayRequest(studioTarget(b))
-	if r.providerSession(p.Lines[b.Node]) != a.Current {
-		return fail()
-	}
-	r.Country = p.Lines[b.Node].Country
-	return b, s.Value, r, nil
+	r.Country = line.Country
+	return state.binding, state.raw, r, nil
 }
 
 // A quick proxy lookup only measures the exit. It does not verify DNS
@@ -167,7 +195,17 @@ func (a RoyalAction) RunWithQuality(owner int, probe func(RelayRequest) (string,
 		if !royalID.MatchString(a.Next) || a.Next == a.Current || apply == nil {
 			return errRoyal
 		}
-		r.Password = strings.Replace(r.Password, "_session-"+a.Current, "_session-"+a.Next, 1)
+		if current := r.IPDunarSession(); current != "" {
+			if strings.EqualFold(current, a.Next) {
+				return errors.New("请输入不同的新会话号")
+			}
+			r.Username = strings.Replace(r.Username, "-session-"+current, "-session-"+a.Next, 1)
+			if r.IPDunarSession() != a.Next {
+				return errRoyal
+			}
+		} else {
+			r.Password = strings.Replace(r.Password, "_session-"+a.Current, "_session-"+a.Next, 1)
+		}
 	}
 	started := time.Now().UnixMilli()
 	ip, report, e := probe(r)
@@ -192,6 +230,7 @@ func (a RoyalAction) RunWithQuality(owner int, probe func(RelayRequest) (string,
 	var before, after string
 	next := r.outbound(studioTarget(b))
 	hash := resourceHash(next)
+	protectSwitch := a.authorize != nil || r.IPDunarSession() != ""
 	var denied error
 	write := func(rollback bool) error {
 		studioLock.Lock()
@@ -228,7 +267,7 @@ func (a RoyalAction) RunWithQuality(owner int, probe func(RelayRequest) (string,
 			current.OutboundHash = from
 			return saveStudioOutbound(tx, current, to, old, value)
 		})
-		if err == nil && !rollback && a.authorize != nil {
+		if err == nil && !rollback && protectSwitch {
 			// Close this node's existing sessions before switching upstream.
 			// A failed application cannot fall back through the old route.
 			applyingRelayID.Store(int64(b.Inbound))
@@ -244,7 +283,7 @@ func (a RoyalAction) RunWithQuality(owner int, probe func(RelayRequest) (string,
 		return errRoyal
 	}
 	applied := false
-	if a.authorize != nil {
+	if protectSwitch {
 		defer func() {
 			studioLock.Lock()
 			defer studioLock.Unlock()
@@ -259,7 +298,12 @@ func (a RoyalAction) RunWithQuality(owner int, probe func(RelayRequest) (string,
 	if apply() == nil {
 		updated := b
 		updated.OutboundHash = hash
-		if e = a.saveExit(owner, updated, ip, started, report); e == nil {
+		// Re-read the applied configuration using its new revision.
+		saved := a
+		if ref := r.IPDunarRef(); ref != "" {
+			saved.Next = ref
+		}
+		if e = saved.saveExit(owner, updated, ip, started, report); e == nil {
 			applied = true
 			return nil
 		}

@@ -1,6 +1,6 @@
-# StudioNet RC9 安装与维护指南
+# StudioNet RC10 安装与维护指南
 
-版本 `2026.12.24-rc9`，基于 3x-ui 3.12.0，内置 Xray 26.11.9。默认使用 Docker 主机网络和本机 SQLite。每台服务器运行一个面板实例。
+版本 `2026.12.24-rc10`，基于 3x-ui 3.12.0，内置 Xray 26.11.9。默认使用 Docker 主机网络和本机 SQLite。每台服务器运行一个面板实例。
 
 | 你的情况 | 从哪里开始 |
 | --- | --- |
@@ -45,7 +45,7 @@ ss -H -ltn 'sport = :56630'
 ### 执行安装
 
 ```sh
-curl -fsSL --retry 3 https://raw.githubusercontent.com/Hell0zZ/studionet-3x-ui/v2026.12.24-rc9/quick-install.sh -o /root/studionet-rc9-install.sh && sh /root/studionet-rc9-install.sh
+curl -fsSL --retry 3 https://raw.githubusercontent.com/Hell0zZ/studionet-3x-ui/v2026.12.24-rc10/quick-install.sh -o /root/studionet-rc10-install.sh && sh /root/studionet-rc10-install.sh
 ```
 
 脚本识别架构，下载固定版本的压缩包，比对内置 SHA-256 后解压，再校验内含的 Docker 镜像。安装会创建 `studionet-panel` 容器和 `/opt/studionet` 数据目录。看到「已就绪」后转到[首次登录](#login)。下载过程需要访问 GitHub 及其下载域名。校验失败时停止安装，重新下载并核对版本，不要跳过校验。
@@ -53,12 +53,12 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/Hell0zZ/studionet-3x-ui/v
 <a id="manual"></a>
 ## 2. 服务器无法直接从 GitHub 下载
 
-在能正常访问 GitHub 的电脑打开 [RC9 发布页](https://github.com/Hell0zZ/studionet-3x-ui/releases/tag/v2026.12.24-rc9)。按服务器上 `uname -m` 的结果下载同一行的两个文件。不要选择页面自动生成的 Source code。
+在能正常访问 GitHub 的电脑打开 [RC10 发布页](https://github.com/Hell0zZ/studionet-3x-ui/releases/tag/v2026.12.24-rc10)。按服务器上 `uname -m` 的结果下载同一行的两个文件。不要选择页面自动生成的 Source code。
 
 | 服务器架构 | 安装包 | 校验文件 |
 | --- | --- | --- |
-| x86_64 | [AMD64 安装包](https://github.com/Hell0zZ/studionet-3x-ui/releases/download/v2026.12.24-rc9/studionet-2026.12.24-rc9-amd64.tar.gz) | [AMD64 SHA-256](https://github.com/Hell0zZ/studionet-3x-ui/releases/download/v2026.12.24-rc9/studionet-2026.12.24-rc9-amd64.tar.gz.sha256) |
-| aarch64 | [ARM64 安装包](https://github.com/Hell0zZ/studionet-3x-ui/releases/download/v2026.12.24-rc9/studionet-2026.12.24-rc9-arm64.tar.gz) | [ARM64 SHA-256](https://github.com/Hell0zZ/studionet-3x-ui/releases/download/v2026.12.24-rc9/studionet-2026.12.24-rc9-arm64.tar.gz.sha256) |
+| x86_64 | [AMD64 安装包](https://github.com/Hell0zZ/studionet-3x-ui/releases/download/v2026.12.24-rc10/studionet-2026.12.24-rc10-amd64.tar.gz) | [AMD64 SHA-256](https://github.com/Hell0zZ/studionet-3x-ui/releases/download/v2026.12.24-rc10/studionet-2026.12.24-rc10-amd64.tar.gz.sha256) |
+| aarch64 | [ARM64 安装包](https://github.com/Hell0zZ/studionet-3x-ui/releases/download/v2026.12.24-rc10/studionet-2026.12.24-rc10-arm64.tar.gz) | [ARM64 SHA-256](https://github.com/Hell0zZ/studionet-3x-ui/releases/download/v2026.12.24-rc10/studionet-2026.12.24-rc10-arm64.tar.gz.sha256) |
 
 用 SFTP 或 SCP 将两个文件传到服务器的同一个空目录。以下命令在该目录执行。安装包已含镜像，不需要从 Docker Hub 下载镜像。没有系统软件源的服务器要事先装好 Docker 和第 1 节所列工具。
 
@@ -68,7 +68,7 @@ case "$(uname -m)" in
   aarch64) arch=arm64 ;;
   *) echo '不支持的架构' && exit 1 ;;
 esac
-name=studionet-2026.12.24-rc9-$arch
+name=studionet-2026.12.24-rc10-$arch
 sha256sum -c "$name.tar.gz.sha256" && tar xzf "$name.tar.gz" && cd "$name"
 ```
 
@@ -86,7 +86,7 @@ docker inspect -f '{{.State.Status}} {{.Config.Image}}' studionet-panel
 cat /opt/studionet/first-login
 ```
 
-第一条应显示 `running` 和 `studionet:2026.12.24-rc9-amd64` 或 `studionet:2026.12.24-rc9-arm64`。第二条只在自己的服务器上查看，切勿贴到公开聊天、工单或截图中。
+第一条应显示 `running` 和 `studionet:2026.12.24-rc10-amd64` 或 `studionet:2026.12.24-rc10-arm64`。第二条只在自己的服务器上查看，切勿贴到公开聊天、工单或截图中。
 
 | 字段 | 使用方法 |
 | --- | --- |
@@ -94,7 +94,7 @@ cat /opt/studionet/first-login
 | `user` | 登录用户名 |
 | `password` | 初始密码。登录后修改，文件中的初始值不会跟随更新 |
 
-默认入口格式为 `http://服务器地址:56630/随机路径/`。若输出的是私网地址，只将地址部分换成可达的服务器公网 IP 或域名。机器位于 NAT 后时，需在上游做相应的端口映射。面板显示的上游版本 3.12.0 与定制版镜像标签 RC9 可以同时存在。
+默认入口格式为 `http://服务器地址:56630/随机路径/`。若输出的是私网地址，只将地址部分换成可达的服务器公网 IP 或域名。机器位于 NAT 后时，需在上游做相应的端口映射。面板显示的上游版本 3.12.0 与定制版镜像标签 RC10 可以同时存在。
 
 ### 访问和端口
 
@@ -116,15 +116,24 @@ ssh -N -L 127.0.0.1:15663:127.0.0.1:56630 -p 22 user@server.example.com
 ## 4. 新建中转和订阅
 
 1. 登录后打开「一键中转 → 新建中转」，填写标签。入站选 VLESS 或 Shadowsocks，每个节点使用一种入站协议。SS 使用 AES-128-GCM，仅支持 TCP。
-2. 出站选 SOCKS5、HTTP 或服务器直连。代理节点可粘贴服务商提供的代理文本或 curl 命令，核对主机、端口、账号、出口国家和 IP 类型。直连节点使用服务器自身的公网出口。
-3. 在「节点管理」核对启用状态，按需点「实测 DNS 地区」或「测延迟」。手动检查动态住宅 IP 会产生代理流量。质量显示「未知」时只表示暂未取得有效报告，不能据此判定线路故障。
+2. 出站选 SOCKS5、SOCKS5H、HTTP 或服务器直连。代理节点可粘贴服务商提供的代理文本或 curl 命令，核对主机、端口、账号、出口国家和 IP 类型。直连节点使用服务器自身的公网出口。
+3. 在「节点管理」核对启用状态，按需点「实测 DNS 地区」或「测延迟」。SOCKS5H 显示「代理端解析」，不做独立的 DNS 地区检测。手动检查动态住宅 IP 会产生代理流量。质量显示「未知」时只表示暂未取得有效报告，不能据此判定线路故障。
 4. 在「订阅管理」确认公网地址。点击「创建订阅」并命名。默认「全部节点」会包含以后新增的节点和服务器直连。仅分享部分节点时务必选「指定节点」。每个新订阅都会分配独立端口和凭据。
-5. 将对应订阅链接粘贴到软路由的「StudioNet 手机管理」，保存并立即同步。订阅入口必须能从软路由访问。建议使用 v1.0.13 或更新的插件以使用动态节点操作。链接同时授予范围内动态节点的相关操作权限，换 IP 会影响共用该节点的其他订阅。
+5. 将对应订阅链接粘贴到软路由的「StudioNet 手机管理」，保存并立即同步。订阅入口必须能从软路由访问。建议使用 v1.0.13 或更新的插件以使用动态节点操作。链接同时授予范围内 IPRoyal 动态会话的相关操作权限，换 IP 会影响共用该节点的其他订阅。
 6. 验收时核对订阅名、节点名、出口国家和实际端口，选一台测试设备确认出口。若需要按人撤销授权，请使用独立订阅。二维码、原始节点分享链接、旧版全量授权的限制见[订阅协议](STUDIONET-SUBSCRIPTION.zh-CN.md)。
+
+### ipdunar 手动更换 IP
+
+1. 在「一键中转 → 节点管理」找到 ipdunar 动态节点，点击「检测 / 更换 IP」。已停用的节点也能测，操作不会启用节点。
+2. 先点「检测当前 IP」，再手输 8 位英文字母或数字，或点「随机生成」。生成本身不切换。确认后点「检测并更换IP」。
+3. 面板只替换用户名中唯一的 `-session-XXXXXXXX`，保留密码、地区和 `-sesstime-30` 等参数。先测试新会话；未测通不保存。计时以首次测得的出口为准，不能保证一定分到不同的 IP。
+4. 没看到按钮时，请核对服务商为「ipdunar」或自动识别、出口类型为动态、协议为 SOCKS5 或 SOCKS5H、网关为 `as.ipdunar.com:7777` 或 `gate.ipdunar.com:7777`，用户名以 `ipdunar_` 开头且含有效会话。符合条件的旧节点无需重建。
+
+手动检测会用到代理流量。更换会话会影响共用该节点的所有人，应用时 Xray 重启可能短暂中断其他连接。本版 ipdunar 换 IP 仅限面板管理员，未新增软路由操作权限。SOCKS5H 将域名交给上游代理解析；已是 IP 的目标按 IP 转发。
 
 ### 出口与 DNS 保护
 
-每个住宅节点只走指定的 SOCKS5 或 HTTP 代理。代理故障时请求失败。需要保持这个约束时，不要在客户端设置直连或其他出口作为故障回退。检测到中国大陆 DNS 后，服务器独立暂停受影响的节点。恢复条件见[检测、暂停与恢复](STUDIONET-DNS-GUARD.zh-CN.md)。
+每个住宅节点只走指定的 SOCKS5、SOCKS5H 或 HTTP 代理。代理故障时请求失败。需要保持这个约束时，不要在客户端设置直连或其他出口作为故障回退。检测到中国大陆 DNS 后，服务器独立暂停受影响的节点。恢复条件见[检测、暂停与恢复](STUDIONET-DNS-GUARD.zh-CN.md)。
 
 <a id="troubleshooting"></a>
 ## 5. 常见问题
@@ -145,12 +154,12 @@ ssh -N -L 127.0.0.1:15663:127.0.0.1:56630 -p 22 user@server.example.com
 <a id="upgrade"></a>
 ## 6. 已有 StudioNet 的升级与回退
 
-以下仅适用于同机、同目录布局的 Docker 版 StudioNet。先按第 2 节下载并解压 RC9，进入对应架构的解压目录。升级期间连接会中断。请确认旧容器名为 `studionet-panel`，没有同名历史备份或 `studionet-previous`、`studionet-failed` 容器。下列代码在 **同一个 root Bash 终端** 中执行，先备份再切换。按架构设置新镜像名。
+以下仅适用于同机、同目录布局的 Docker 版 StudioNet。先按第 2 节下载并解压 RC10，进入对应架构的解压目录。升级期间连接会中断。请确认旧容器名为 `studionet-panel`，没有同名历史备份或 `studionet-previous`、`studionet-failed` 容器。下列代码在 **同一个 root Bash 终端** 中执行，先备份再切换。按架构设置新镜像名。
 
 ```bash
 case "$(uname -m)" in
-  x86_64) NEW_IMAGE=studionet:2026.12.24-rc9-amd64 ;;
-  aarch64) NEW_IMAGE=studionet:2026.12.24-rc9-arm64 ;;
+  x86_64) NEW_IMAGE=studionet:2026.12.24-rc10-amd64 ;;
+  aarch64) NEW_IMAGE=studionet:2026.12.24-rc10-arm64 ;;
   *) echo '不支持的架构' && exit 1 ;;
 esac
 sha256sum -c studionet-image.tar.sha256 && docker load -i studionet-image.tar
@@ -167,10 +176,10 @@ umask 077
 : "${AGE_RECIPIENT:?请设置备份公钥}" "${AGE_KEY:?请设置私钥文件路径}"
 command -v age
 test -r "$AGE_KEY"
-test ! -e /root/studionet-before-rc9.tar.gz.age
+test ! -e /root/studionet-before-rc10.tar.gz.age
 docker stop studionet-panel
-tar -C /opt -czf - studionet | age -r "$AGE_RECIPIENT" -o /root/studionet-before-rc9.tar.gz.age
-age -d -i "$AGE_KEY" /root/studionet-before-rc9.tar.gz.age | tar tzf - >/dev/null
+tar -C /opt -czf - studionet | age -r "$AGE_RECIPIENT" -o /root/studionet-before-rc10.tar.gz.age
+age -d -i "$AGE_KEY" /root/studionet-before-rc10.tar.gz.age | tar tzf - >/dev/null
 ```
 
 备份校验成功后，保留旧容器并启动新版本。不要让两个面板同时写入同一数据库。
@@ -192,13 +201,13 @@ docker inspect -f '{{.State.Status}} {{.Config.Image}}' studionet-panel
 set -euo pipefail
 : "${AGE_KEY:?请设置私钥文件路径}"
 docker inspect studionet-previous >/dev/null
-age -d -i "$AGE_KEY" /root/studionet-before-rc9.tar.gz.age | tar tzf - >/dev/null
+age -d -i "$AGE_KEY" /root/studionet-before-rc10.tar.gz.age | tar tzf - >/dev/null
 if docker container inspect studionet-panel >/dev/null 2>&1; then
   docker stop studionet-panel
   docker rename studionet-panel studionet-failed
 fi
 mv /opt/studionet "/opt/studionet.failed.$(date +%s)"
-age -d -i "$AGE_KEY" /root/studionet-before-rc9.tar.gz.age | tar -xzf - -C /opt
+age -d -i "$AGE_KEY" /root/studionet-before-rc10.tar.gz.age | tar -xzf - -C /opt
 chmod 700 /opt/studionet
 docker rename studionet-previous studionet-panel
 docker start studionet-panel

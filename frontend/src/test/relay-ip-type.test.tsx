@@ -275,3 +275,94 @@ it('keeps the saved override out of a rename-only request', async () => {
     ),
   );
 });
+
+it('recognizes ipdunar on paste, clears an unspecified region and submits only proxy fields', async () => {
+  const { post } = renderCreation();
+  const username = 'ipdunar_demo-type-mob-region-my-session-Demo1234-sesstime-30';
+  fireEvent.change(screen.getByPlaceholderText('例如 东京-01'), { target: { value: 'dunar-my' } });
+  fireEvent.click(screen.getByRole('radio', { name: 'HTTP' }));
+  paste('as.ipdunar.com:7777@' + username + ':demo-secret');
+  expect(screen.getByRole('radio', { name: 'SOCKS5', checked: true })).toBeTruthy();
+  expect(screen.getByText('ipdunar 动态住宅')).toBeTruthy();
+  expect(screen.getByText('马来西亚 · MY')).toBeTruthy();
+  expect(await screen.findByText(/会话 Demo1234.*30/)).toBeTruthy();
+  await expectSelection('动态 IP', '自动');
+  expect(screen.getByDisplayValue('demo-secret').getAttribute('type')).toBe('password');
+  expect(screen.getByLabelText<HTMLInputElement>('快速导入').value).toBe('');
+  const any = username.replace('region-my', 'region-any');
+  paste('curl -x socks5h://' + any + ':demo-secret@gate.ipdunar.com:7777 http://check.example');
+  expect(screen.queryByText('马来西亚 · MY')).toBeNull();
+  expect(screen.getByRole('radio', { name: 'SOCKS5H', checked: true })).toBeTruthy();
+  expect(await screen.findByText(/地区不限/)).toBeTruthy();
+  expect(screen.getByDisplayValue('gate.ipdunar.com')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '创建中转' }));
+  await screen.findByText('请选择出口国家', { selector: '.ant-form-item-explain-error' });
+  expect(post.mock.calls.some(([path]) => path.endsWith('/relay'))).toBe(false);
+  paste('socks5://' + username + ':demo-secret@as.ipdunar.com:7777');
+  expect(screen.getByRole('radio', { name: 'SOCKS5', checked: true })).toBeTruthy();
+  fireEvent.click(screen.getByRole('radio', { name: 'SOCKS5H' }));
+  expect(screen.getByText(/上游代理解析收到的域名/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '创建中转' }));
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/panel/api/xray/relay',
+      {
+        inbound: 'vless',
+        label: 'dunar-my',
+        country: 'MY',
+        provider: 'ipdunar',
+        host: 'as.ipdunar.com',
+        port: 7777,
+        protocol: 'socks5h',
+        username,
+        password: 'demo-secret',
+      },
+      { silent: true },
+    ),
+  );
+});
+
+it('does not infer ipdunar from a lookalike host or override a generic provider', async () => {
+  renderCreation();
+  const tail = ':7777:ipdunar_demo-region-my-session-Demo1234-sesstime-15:key';
+  paste('as.ipdunar.com.example' + tail);
+  expect(screen.queryByText('ipdunar 动态住宅')).toBeNull();
+  expect(screen.queryByText('马来西亚 · MY')).toBeNull();
+  await choose('代理服务商', '其他服务商（通用）');
+  paste('as.ipdunar.com' + tail);
+  expect(screen.queryByText('马来西亚 · MY')).toBeNull();
+  expect(screen.queryByText(/会话 Demo1234/)).toBeNull();
+});
+
+it('changes only the ipdunar username session after a successful SOCKS5H preview', async () => {
+  const { post } = renderCreation();
+  const user = 'ipdunar_demo-type-mob-region-any-session-test1234-sesstime-30';
+  const pass = 'example_session-test1234';
+  paste('socks5h://' + user + ':' + pass + '@gate.ipdunar.com:7777');
+  const change = await screen.findByText('换一个会话并检测');
+  await waitFor(() => expect(change.closest('button')?.disabled).toBe(false));
+  post.mockResolvedValueOnce(new Msg(false));
+  fireEvent.click(change);
+  await screen.findByText(/检测失败，未更换/);
+  expect(screen.getByDisplayValue(user)).toBeTruthy();
+  post.mockResolvedValueOnce(new Msg(true, '', { ip: '192.0.2.3', quality_enabled: false }));
+  fireEvent.click(change);
+  await screen.findByText(/实测出口 192/);
+  const sent = post.mock.calls.at(-1)?.[1] as {
+    username: string;
+    password: string;
+    protocol: string;
+  };
+  expect(sent.username).toMatch(
+    /^ipdunar_demo-type-mob-region-any-session-[a-z0-9]{8}-sesstime-30$/,
+  );
+  expect(sent.username).not.toBe(user);
+  expect(sent.password).toBe(pass);
+  expect(sent.protocol).toBe('socks5h');
+  expect(screen.getByDisplayValue(sent.username)).toBeTruthy();
+  expect(screen.getByDisplayValue(pass)).toBeTruthy();
+  expect(screen.getByText(/设定时长 30 分钟/)).toBeTruthy();
+  paste('socks5://' + user + '-session-demo1234:' + pass + '@gate.ipdunar.com:7777');
+  await screen.findByDisplayValue(user + '-session-demo1234');
+  await waitFor(() => expect(screen.queryByText('换一个会话并检测')).toBeNull());
+});

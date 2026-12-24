@@ -1,6 +1,6 @@
 # StudioNet · 3x-ui 修改版
 
-**RC9 · 2026 年 12 月 24 日**　[详细安装说明](STUDIONET-DEPLOY.zh-CN.md) · [下载安装包](https://github.com/Hell0zZ/studionet-3x-ui/releases/tag/v2026.12.24-rc9) · [订阅与软路由](STUDIONET-SUBSCRIPTION.zh-CN.md)
+**RC10 · 2026 年 12 月 24 日**　[详细安装说明](STUDIONET-DEPLOY.zh-CN.md) · [下载安装包](https://github.com/Hell0zZ/studionet-3x-ui/releases/tag/v2026.12.24-rc10) · [订阅与软路由](STUDIONET-SUBSCRIPTION.zh-CN.md)
 
 在一台 Linux 服务器上管理中转节点和订阅。可以分别创建 VLESS 或 Shadowsocks 节点，用「指定节点」把不同线路分给不同的人，也可以让「全部节点」订阅自动纳入新线路。
 
@@ -9,7 +9,7 @@
 适用于有 systemd 的 **Debian 12 或 Ubuntu 24.04**，支持 AMD64 和 ARM64。请在目标服务器的 root 终端运行。普通用户先执行 `sudo -i`。需要 `curl`、`iproute2`、`ca-certificates`、`tar` 和 `gzip`。系统缺少工具、服务器无法下载 GitHub 文件、已有旧版或需要升级时，先看[安装指南](STUDIONET-DEPLOY.zh-CN.md)。
 
 ```sh
-curl -fsSL --retry 3 https://raw.githubusercontent.com/Hell0zZ/studionet-3x-ui/v2026.12.24-rc9/quick-install.sh -o /root/studionet-rc9-install.sh && sh /root/studionet-rc9-install.sh
+curl -fsSL --retry 3 https://raw.githubusercontent.com/Hell0zZ/studionet-3x-ui/v2026.12.24-rc10/quick-install.sh -o /root/studionet-rc10-install.sh && sh /root/studionet-rc10-install.sh
 ```
 
 1. 安装脚本自动选择架构，校验安装包和镜像，按需安装 Docker。已有 `/opt/studionet` 时停止，不会覆盖数据。
@@ -17,9 +17,11 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/Hell0zZ/studionet-3x-ui/v
 3. 在「一键中转 → 新建中转」创建节点。在「订阅管理」核对公网地址，创建订阅。放行实际使用的 TCP 端口。面板默认使用 `56630`，建议仅允许管理端和需要同步订阅的设备访问。
 4. 只给他人使用部分节点时，选「指定节点」并分享对应订阅。请勿发送 `first-login`、管理入口或管理员密码。
 
-> **确认版本**　在服务器运行 `docker inspect -f '{{.Config.Image}}' studionet-panel`，标签应为 `studionet:2026.12.24-rc9-amd64` 或 `studionet:2026.12.24-rc9-arm64`。面板显示的 3.12.0 是上游版本。请使用本页的 `quick-install.sh`，仓库中的上游 `install.sh` 和上游更新命令会安装其他版本。
+> **确认版本**　在服务器运行 `docker inspect -f '{{.Config.Image}}' studionet-panel`，标签应为 `studionet:2026.12.24-rc10-amd64` 或 `studionet:2026.12.24-rc10-arm64`。面板显示的 3.12.0 是上游版本。请使用本页的 `quick-install.sh`，仓库中的上游 `install.sh` 和上游更新命令会安装其他版本。
 
-## RC9 更新
+## RC10 更新
+
+- 新增 ipdunar 导入、手动换会话和 SOCKS5H 支持。已有节点请看下方「ipdunar 手动更换 IP」。
 
 - 节点管理支持独立 SS 节点、从 curl 文本导入代理、编辑出站参数、测 DNS 和延迟。分享时可选择 Clash、V2Ray 或 PassWall2。
 - 订阅管理使用独立卡片。新订阅有独立凭据，可按人停用、重置或删除。旧版全量订阅请先阅读[迁移说明](STUDIONET-SUBSCRIPTION.zh-CN.md)。
@@ -31,7 +33,7 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/Hell0zZ/studionet-3x-ui/v
 
 ## 住宅节点的出口保护
 
-每个住宅节点只走指定的 SOCKS5 或 HTTP 代理。上游断开时请求失败，面板不会将流量切换到服务器直连。专属路由缺失、被抢占或出站与绑定不符时，受影响的入站停止监听或配置变更被拒绝。独立的「服务器直连」节点仍然可选。不要把它或本地 DIRECT 放进住宅节点的客户端自动切换组。上游服务商实际分配的 IP 仍需单独确认。
+每个住宅节点只走指定的 SOCKS5、SOCKS5H 或 HTTP 代理。上游断开时请求失败，面板不会将流量切换到服务器直连。专属路由缺失、被抢占或出站与绑定不符时，受影响的入站停止监听或配置变更被拒绝。独立的「服务器直连」节点仍然可选。不要把它或本地 DIRECT 放进住宅节点的客户端自动切换组。上游服务商实际分配的 IP 仍需单独确认。
 
 从 RC8 起，检测到中国大陆 DNS 后立即暂停对应节点，断开已有转发并拒绝新业务。详见[检测、暂停与恢复](STUDIONET-DNS-GUARD.zh-CN.md)。
 
@@ -41,9 +43,18 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/Hell0zZ/studionet-3x-ui/v
 
 同一标签页内切换这三个功能会保留尚未提交的中转表单和公网地址。离开中转模块或刷新浏览器会清除这些草稿。
 
+### ipdunar 手动更换 IP
+
+1. 在「一键中转 → 节点管理」找到 ipdunar 动态节点，点击「检测 / 更换 IP」。已停用的节点也能测，操作不会启用节点。
+2. 先点「检测当前 IP」，再手输 8 位英文字母或数字，或点「随机生成」。生成本身不切换。确认后点「检测并更换IP」。
+3. 面板只替换用户名中唯一的 `-session-XXXXXXXX`，保留密码、地区和 `-sesstime-30` 等参数。先测试新会话；未测通不保存。计时以首次测得的出口为准，不能保证一定分到不同的 IP。
+4. 没看到按钮时，请核对服务商为「ipdunar」或自动识别、出口类型为动态、协议为 SOCKS5 或 SOCKS5H、网关为 `as.ipdunar.com:7777` 或 `gate.ipdunar.com:7777`，用户名以 `ipdunar_` 开头且含有效会话。符合条件的旧节点无需重建。
+
+手动检测会用到代理流量。更换会话会影响共用该节点的所有人，应用时 Xray 重启可能短暂中断其他连接。本版 ipdunar 换 IP 仅限面板管理员，未新增软路由操作权限。SOCKS5H 将域名交给上游代理解析；已是 IP 的目标按 IP 转发。
+
 ### 编辑已创建的代理
 
-在「一键中转 → 节点管理」点击「编辑」，可修改 SOCKS5 或 HTTP 代理的主机、端口、用户名和密码，也可在「快速导入」里粘贴一条代理或 curl 命令。只有点击「保存修改」才会应用。重新粘贴会重新识别 IP 类型，请核对出口国家和类型。「服务器直连」没有上游代理。
+在「一键中转 → 节点管理」点击「编辑」，可修改 SOCKS5、SOCKS5H 或 HTTP 代理的主机、端口、用户名和密码，也可在「快速导入」里粘贴一条代理或 curl 命令。只有点击「保存修改」才会应用。重新粘贴会重新识别 IP 类型，请核对出口国家和类型。「服务器直连」没有上游代理。
 
 - 打开编辑框会显示完整的代理密码。点眼睛可隐藏或显示，清空密码无法保存。更改主机、端口或协议后，如果继续用原密码，需勾选「确认将当前密码用于新代理」。仅当前节点的编辑接口返回代理密码，节点列表和订阅不包含上游密码。通过 HTTP 打开面板时，密码会明文传输。
 - IPRoyal 动态住宅节点可直接修改密码中的 `_lifetime-30m` 等参数。编辑框显示识别到的时长，支持 1–59 分钟。同一会话只改时长时，从首次测到该出口 IP 的时间重新计算剩余时间。例如已用 5 分钟，从 30 分钟改为 15 分钟，保存后约剩 10 分钟。已到期显示 `00:00`，移除时长则隐藏倒计时。实际换 IP 时间由服务商决定。
@@ -75,11 +86,11 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/Hell0zZ/studionet-3x-ui/v
 
 旧版全量订阅在升级后继续工作。此前通过旧版全量订阅或节点二维码发出的原始凭据无法按人撤回。详见[授权范围和迁移说明](STUDIONET-SUBSCRIPTION.zh-CN.md)。
 
-### 从软路由管理动态 IP
+### 从软路由管理 IPRoyal 动态 IP
 
 「StudioNet 手机管理」v1.0.13 起可用原订阅查看动态住宅节点的出口 IP、会话倒计时和质量结论。升级后同步一次即可。旧版插件可能显示「未检测」，或暂时保留上次缓存。刷新状态只读取结论。点「检测 IP」会使用代理流量，点「换 IP」并确认后由服务器生成新会话，先测通再应用。新出口可能和原 IP 相同，切换时连接可能短暂中断。请手动刷新其他软路由查看最新结果，订阅仍按原周期同步。
 
-**订阅链接同时授予对范围内动态节点的操作权。** 同一节点可分给多人，其中一人换 IP 会改变所有使用该节点的设备的出口。要让两个人独立换 IP，请分配不同节点。只给可信使用者分发订阅，建议通过 HTTPS 传输。订阅不含上游账号、密码或会话号。单独分享 VLESS 或 SS 连接不会授予换 IP 权限。
+**订阅链接同时授予对范围内可操作的 IPRoyal 动态节点的操作权。** 同一节点可分给多人，其中一人换 IP 会改变所有使用该节点的设备的出口。要让两个人独立换 IP，请分配不同节点。只给可信使用者分发订阅，建议通过 HTTPS 传输。订阅不含上游账号、密码或会话号。单独分享 VLESS 或 SS 连接不会授予换 IP 权限。
 
 ## IPRoyal 出口 IP 质量
 

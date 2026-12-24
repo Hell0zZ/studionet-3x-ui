@@ -41,14 +41,15 @@ var proxyRevisionKey = []byte(rand.Text() + rand.Text())
 var applyingProxyNode string // studioLock protects this through Xray restarts.
 
 type relayProxyState struct {
-	binding  model.StudioBinding
-	in       model.Inbound
-	client   model.Client
-	method   string
-	outbound json.RawMessage
-	profile  profile
-	upstream RelayRequest
-	raw      string
+	preResolve bool
+	binding    model.StudioBinding
+	in         model.Inbound
+	client     model.Client
+	method     string
+	outbound   json.RawMessage
+	profile    profile
+	upstream   RelayRequest
+	raw        string
 }
 
 // The outbound hash includes the password. Never send that hash to the browser.
@@ -82,6 +83,7 @@ func (s *relayProxyState) read(tx *gorm.DB, owner int, node string) error {
 	if err != nil || routes.reserved[b.Tag] || !routes.validBinding(*b) {
 		return errProxyChange
 	}
+	s.preResolve = routes.preResolve
 	s.raw = setting.Value
 	s.client, s.method = clients.Clients[0], creds.Method
 	s.outbound = routes.outbounds[studioTarget(*b)]
@@ -167,6 +169,9 @@ type relayProxyBackup struct {
 
 func (s *relayProxyState) edit(tx *gorm.DB, r RelayProxyChange) error {
 	old := s.upstream
+	if r.Protocol == relaySOCKS5H && s.preResolve {
+		return errRelayRemoteDNS
+	}
 	if strings.TrimSpace(r.Password) == "" {
 		return errProxyPassword
 	}
@@ -177,10 +182,10 @@ func (s *relayProxyState) edit(tx *gorm.DB, r RelayProxyChange) error {
 	l := s.profile.Lines[r.Node]
 	generation := l.Generation
 	n := studioItem{studioRow: studioRow{Kind: "residential", Country: l.Country, DNS: s.profile.policy(l)},
-		key: r.Node, remark: s.in.Remark, InboundID: s.in.Id, RoyalSession: old.providerSession(l)}
+		remoteDNS: old.Protocol == relaySOCKS5H, key: r.Node, remark: s.in.Remark, InboundID: s.in.Id, RoyalSession: old.providerSession(l)}
 	// Legacy nodes only recorded the session start in their DNS observation.
 	// Keep it before a simultaneous country change clears that observation.
-	trusted := n.RoyalSession != "" && l.Fingerprint == l.probeFingerprint(&s.in, &s.client, s.method, s.outbound, n.DNS)
+	trusted := n.RoyalSession != "" && l.Fingerprint == l.probeFingerprint(&s.in, &s.client, s.method, s.outbound, n.probePolicy())
 	if trusted && l.RoyalStartedAt == 0 && l.LastExit != "" && l.LastExitHash == s.binding.OutboundHash {
 		l.RoyalStartedAt = l.royalStart(l.LastExit, l.LastExitHash)
 	}
@@ -215,7 +220,7 @@ func (s *relayProxyState) edit(tx *gorm.DB, r RelayProxyChange) error {
 		if l.Generation == generation {
 			l.Generation++
 			if trusted {
-				l.Fingerprint = l.probeFingerprint(&s.in, &s.client, s.method, next, n.DNS)
+				l.Fingerprint = l.probeFingerprint(&s.in, &s.client, s.method, next, n.probePolicy())
 			} else {
 				l.Observation = Observation{}
 			}
@@ -308,7 +313,7 @@ func (r RelayProxyChange) Apply(owner int, apply func() error) error {
 		// Do not expose database, config loader or runtime errors containing credentials.
 		switch err {
 		case nil:
-		case errProxyParams, errProxyPassword, errRelayDuplicate, errRelayPending:
+		case errRelayRemoteDNS, errProxyParams, errProxyPassword, errRelayDuplicate, errRelayPending:
 			return err
 		default:
 			return errProxyChange

@@ -53,6 +53,7 @@ type RelayResult struct {
 
 var relayMutex sync.Mutex
 
+const relaySOCKS5H = "socks5h"
 const relaySSMethod = "aes-128-gcm"
 const defaultRelaySNI = "www.apple.com"
 
@@ -71,6 +72,7 @@ var relayLabel = regexp.MustCompile(`^[\pL\pN_.-]{1,64}$`)
 var relayHost = regexp.MustCompile(`^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 var errRelayDuplicate = errors.New("标签已存在，请更换标签")
 var errRelayDirect = errors.New("请先恢复名为 direct 的 freedom 直连出站")
+var errRelayRemoteDNS = errors.New("SOCKS5H 需要 Xray 路由的域名策略为 AsIs，请先检查路由设置")
 var errRelaySave = errors.New("中转创建失败，请检查配置和可用端口")
 
 func (r RelayRequest) valid() bool {
@@ -79,6 +81,10 @@ func (r RelayRequest) valid() bool {
 	}
 	switch r.Provider {
 	case "", "generic":
+	case "ipdunar":
+		if r.Port != 7777 || (!strings.EqualFold(r.Host, "as.ipdunar.com") && !strings.EqualFold(r.Host, "gate.ipdunar.com")) {
+			return false
+		}
 	case "iproyal":
 		if !r.royalGateway() || (strings.Contains(r.Password, "_session-") && r.RoyalSession() == "") {
 			return false
@@ -96,14 +102,22 @@ func (r RelayRequest) valid() bool {
 }
 
 func (r RelayRequest) validEndpoint() bool {
-	return (r.Protocol == "socks" || r.Protocol == "http") && r.Port > 0 && r.Port <= 65535 && studioHost(r.Host) &&
+	return (r.Protocol == "socks" || r.Protocol == relaySOCKS5H || r.Protocol == "http") && r.Port > 0 && r.Port <= 65535 && studioHost(r.Host) &&
 		len(r.Username) > 0 && len(r.Username) <= 255 && len(r.Password) > 0 && len(r.Password) <= 255 &&
 		!strings.ContainsFunc(r.Username, unicode.IsControl) && !strings.ContainsFunc(r.Password, unicode.IsControl) && !strings.Contains(r.Username, ":")
 }
 
 func (r RelayRequest) outbound(tag string) json.RawMessage {
 	server := map[string]any{"address": r.Host, "port": r.Port, "users": []any{map[string]string{"user": r.Username, "pass": r.Password}}}
-	out, _ := json.Marshal(map[string]any{"tag": tag, "protocol": r.Protocol, "settings": map[string]any{"servers": []any{server}}})
+	ob := map[string]any{"tag": tag, "protocol": r.Protocol, "settings": map[string]any{"servers": []any{server}}}
+	// SOCKS5H is a client policy, not a separate Xray wire protocol.
+	// Keep the explicit strategy in the verified outbound so edits, reloads
+	// and session rotations retain it without changing existing SOCKS nodes.
+	if r.Protocol == relaySOCKS5H {
+		ob["protocol"] = "socks"
+		ob["targetStrategy"] = "AsIs"
+	}
+	out, _ := json.Marshal(ob)
 	return out
 }
 
@@ -117,6 +131,9 @@ func (r RelayRequest) template(raw, tag string) (string, error) {
 	routes, err := parseStudioRoutes(&template)
 	if err != nil {
 		return "", errRelaySave
+	}
+	if r.Protocol == relaySOCKS5H && routes.preResolve {
+		return "", errRelayRemoteDNS
 	}
 	if routes.reserved["in-"+tag] || routes.reserved[tag] || routes.reserved[studioDeny] {
 		return "", errRelayDuplicate
@@ -337,6 +354,9 @@ func (r RelayRequest) Create(userID int, apply func() error) (*RelayResult, erro
 		return errRelaySave
 	})
 	if err != nil {
+		if errors.Is(err, errRelayRemoteDNS) {
+			return nil, errRelayRemoteDNS
+		}
 		if errors.Is(err, errRelayDirect) {
 			return nil, errRelayDirect
 		}

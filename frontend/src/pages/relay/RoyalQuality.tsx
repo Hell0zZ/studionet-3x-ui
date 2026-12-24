@@ -26,6 +26,7 @@ export type IPQuality = {
 };
 
 export type RoyalInfo = {
+  ipdunar_ref?: string;
   ip: string;
   country_name?: string;
   city_name?: string;

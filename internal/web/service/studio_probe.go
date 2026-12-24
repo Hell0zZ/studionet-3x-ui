@@ -164,7 +164,7 @@ func liveProbeClient(ctx context.Context, n studioItem) (*http.Client, func(), e
 		return nil, nil, err
 	}
 	n.credentials.Port = port
-	c, closeClient, err := studioClient(n.credentials, n.DNS.Provider)
+	c, closeClient, err := studioClient(n.credentials, n.probePolicy().Provider)
 	if err != nil {
 		closeBridge()
 		return nil, nil, err
@@ -188,8 +188,13 @@ func measureStudio(ctx context.Context, n studioItem) (o Observation) {
 	defer closeClient()
 	return probeEndpoints(ctx, c, n, &o)
 }
-func probeExit(ctx context.Context, c *http.Client) (string, error) {
-	raw, err := probeRead(ctx, c, "https://1.1.1.1/cdn-cgi/trace", nil)
+func probeExit(ctx context.Context, c *http.Client, remoteDNS bool) (string, error) {
+	endpoint := "https://1.1.1.1/cdn-cgi/trace"
+	if remoteDNS {
+		// Exercise a hostname through the same outbound without a separate DNS service.
+		endpoint = "https://www.cloudflare.com/cdn-cgi/trace"
+	}
+	raw, err := probeRead(ctx, c, endpoint, nil)
 	if err != nil {
 		return "", err
 	}
@@ -203,13 +208,17 @@ func probeExit(ctx context.Context, c *http.Client) (string, error) {
 }
 
 func probeEndpoints(ctx context.Context, c *http.Client, n studioItem, o *Observation) Observation {
-	ip, err := probeExit(ctx, c)
+	ip, err := probeExit(ctx, c, n.remoteDNS)
 	if err != nil {
 		return *o
 	}
 	o.IP = ip
 	if o.IP == "" {
 		o.Failure = "未获取到出口 IP"
+		return *o
+	}
+	if n.remoteDNS {
+		o.Failure = ""
 		return *o
 	}
 	var b [4]byte
@@ -367,6 +376,11 @@ func storeObservation(owner int, n studioItem, o Observation) error {
 		}
 		if !current[0].canProbe() && !(n.disabledRoyal() && current[0].disabledRoyal()) {
 			return errStudio
+		}
+		// Switching to SOCKS5H or successfully fetching a URL is not evidence
+		// that a previously blocked resolver is now outside mainland China.
+		if current[0].remoteDNS && o.ResolverCountry != "CN" {
+			o.Resolver, o.ResolverCountry, o.Evidence = "", "", ""
 		}
 		if o.exitOnly {
 			if n.royalHash == "" || current[0].royalHash != n.royalHash || current[0].IP != n.IP || o.exitStartedAt < l.QualityProbeAt || net.ParseIP(o.IP) == nil {

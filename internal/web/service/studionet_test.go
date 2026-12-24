@@ -582,3 +582,158 @@ func TestStudioProbeRetries(t *testing.T) {
 		t.Fatal("retried after cancellation")
 	}
 }
+
+// The v1 subscription still serves routers that resolve names themselves.
+// The panel must not treat router DNS policy as a measurement of the SOCKS server.
+func TestStudioSOCKS5HProbe(t *testing.T) {
+	setupBulkDB(t)
+	t.Cleanup(closeStudioGates)
+	r := sampleRelay(1)
+	r.Protocol, r.Provider, r.Host, r.Port = relaySOCKS5H, "iproyal", "geo.iproyal.com", 12321
+	r.Password = "sample_country-my_session-Test1234_lifetime-30m"
+	if _, err := r.Create(1, nil); err != nil {
+		t.Fatal(err)
+	}
+	v := studioSelectAll(t)
+	n := v.Nodes[0]
+	if !n.remoteDNS || n.RoyalSession != "Test1234" || n.probePolicy().Provider != "" {
+		t.Fatal("missing remote DNS or session")
+	}
+	checkRelayProxy(t, n, r)
+	diag := RelayDiagnosis{Node: n.ID, Current: n.RoyalSession, Kind: "dns"}
+	if _, err := diag.target(1); err != errDiagnosisUnavailable {
+		t.Fatal("DNS-only action must not run on SOCKS5H", err)
+	}
+	calls := 0
+	c := &http.Client{Transport: studioTransport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.Method != "GET" || req.URL.String() != "https://www.cloudflare.com/cdn-cgi/trace" {
+			t.Fatal("unexpected extra DNS service or destination")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ip=192.0.2.20\n"))}, nil
+	})}
+	now := time.Now().UTC().Format(time.RFC3339)
+	o := probeEndpoints(t.Context(), c, n, &Observation{Fingerprint: n.fp, Checked: now, Failure: "incomplete"})
+	if calls != 1 || o.Failure != "" || o.IP != "192.0.2.20" || o.Resolver != "" || o.Evidence != "" || o.ResolverCountry != "" {
+		t.Fatal("unexpected remote DNS observation")
+	}
+	if err := storeObservation(1, n, o); err != nil {
+		t.Fatal(err)
+	}
+	updated := studioRequest(t, StudioRequest{Action: "policy", Country: "MY", Provider: "google", Strict: true}).Nodes[0]
+	if updated.fp != n.fp || updated.Checked != now || updated.IP != o.IP {
+		t.Fatal("unrelated DoH policy requeued the exit probe")
+	}
+	row := snapshotRows(t, v.Token)[0]
+	if row.Connection == nil || row.DNS.Provider != "google" || row.Observed != "" {
+		t.Fatal("v1 router compatibility or DNS evidence changed")
+	}
+	// No running panel daemon in this fixture. The disabled-session admin
+	// path allows latency checks without starting an inbound.
+	if _, err := new(InboundService).SetPanelInboundEnable(n.InboundID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := diag.target(1); err != errDiagnosisUnavailable {
+		t.Fatal("disabled remote DNS action allowed")
+	}
+	diag.Kind = "latency"
+	disabled, err := diag.target(1)
+	if err != nil || !disabled.disabledRoyal() {
+		t.Fatal("missing disabled diagnostics", err)
+	}
+	if _, err := diag.measure(t.Context(), 1, disabled, c); err != nil || calls != 2 {
+		t.Fatal("latency probe", err)
+	}
+	a := RoyalAction{Node: n.ID, Current: n.RoyalSession, Next: "Test5678"}
+	if err := a.Run(1, func(req RelayRequest) (string, error) {
+		if req.Protocol != relaySOCKS5H {
+			t.Fatal("session rotation downgraded protocol")
+		}
+		return "192.0.2.21", nil
+	}, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	list, err := ReadRelays(1, 0)
+	if err != nil || list.([]RelaySummary)[0].Protocol != relaySOCKS5H || list.([]RelaySummary)[0].Session != a.Next {
+		t.Fatal("protocol lost after rotation", err)
+	}
+}
+
+func TestStudioSOCKS5HGuard(t *testing.T) {
+	setupBulkDB(t)
+	t.Cleanup(closeStudioGates)
+	r := sampleRelay(1)
+	r.Host, r.Port, r.Provider = "as.ipdunar.com", 7777, "ipdunar"
+	if _, err := r.Create(1, nil); err != nil {
+		t.Fatal(err)
+	}
+	v := studioSelectAll(t)
+	n := v.Nodes[0]
+	now := time.Now().UTC().Format(time.RFC3339)
+	cn := Observation{Fingerprint: n.fp, IP: "192.0.2.4", Resolver: "192.0.2.6", ResolverCountry: "CN", Checked: now}
+	if err := storeObservation(1, n, cn); err != nil {
+		t.Fatal(err)
+	}
+	change := func(protocol string) studioItem {
+		t.Helper()
+		info := checkRelayProxy(t, n, r)
+		r.Protocol = protocol
+		req := RelayProxyChange{Node: n.ID, Revision: info.Revision, RelayRequest: r}
+		if err := req.Apply(1, nil); err != nil {
+			t.Fatal(err)
+		}
+		state, _, err := studioRead(studioDB(), 1, true, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state.Nodes[0]
+	}
+	h := change(relaySOCKS5H)
+	if !h.remoteDNS || h.Health != "paused" || h.Checked != "" || h.Resolver != "" || h.fp == n.fp {
+		t.Fatal("stale measurement or lost pause")
+	}
+	cn.ResolverCountry = "MY"
+	if storeObservation(1, n, cn) == nil {
+		t.Fatal("accepted late observation for previous mode")
+	}
+	mockReady(t, h)
+	if row := snapshotRows(t, v.Token)[0]; row.Health != "paused" || row.Connection != nil || row.Observed != "" {
+		t.Fatal("remote probe lifted pause or published bogus DNS")
+	}
+	regular := change("socks")
+	if regular.remoteDNS || regular.Health != "paused" {
+		t.Fatal("protocol edit bypassed block")
+	}
+	mockReady(t, regular)
+	if row := snapshotRows(t, v.Token)[0]; row.Connection == nil || row.Health != "ready" {
+		t.Fatal("valid regular DNS recheck did not restore access")
+	}
+}
+
+func TestStudioSOCKS5HRouting(t *testing.T) {
+	r := sampleRelay(1)
+	r.Protocol = relaySOCKS5H
+	const tpl = `{"outbounds":[{"tag":"blocked","protocol":"blackhole"}],"routing":{"domainStrategy":"AsIs","rules":[]}}`
+	next, err := r.template(tpl, "relay-example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg xray.Config
+	if err = json.Unmarshal([]byte(next), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	routes, err := parseStudioRoutes(&cfg)
+	if err != nil || routes.protocols["relay-example"] != "socks" || routes.relayRequest("relay-example").Protocol != relaySOCKS5H {
+		t.Fatal("invalid Xray SOCKS mapping")
+	}
+	for _, override := range []string{`"domainStrategy":"IPOnDemand"`, `"domainStrategy":"IPIfNonMatch"`, `"domainStrategy":"AsIs","DomainStrategy":"IPOnDemand"`} {
+		unsafe := strings.Replace(tpl, `"domainStrategy":"AsIs"`, override, 1)
+		if _, err := r.template(unsafe, "relay-example"); err != errRelayRemoteDNS {
+			t.Fatal("pre-resolving route accepted", err)
+		}
+		ordinary := sampleRelay(1)
+		if _, err := ordinary.template(unsafe, "relay-example"); err != nil {
+			t.Fatal("legacy SOCKS behavior changed", err)
+		}
+	}
+}

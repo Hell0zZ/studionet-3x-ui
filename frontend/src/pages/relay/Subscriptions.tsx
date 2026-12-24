@@ -518,7 +518,7 @@ export default function Subscriptions({
           }
         />
       ))}
-      {nodes.some((node) => node.royal_session) && (
+      {nodes.some((node) => node.royal_session && !node.royal_session.startsWith('ipdunar:')) && (
         <div className="sn-sharing-note">
           <InfoCircleOutlined aria-hidden />
           订阅用户可在软路由查看 IPRoyal 节点质量和更换 IP。换 IP 会影响共用该节点的所有人。

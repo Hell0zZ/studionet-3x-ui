@@ -57,6 +57,15 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   column-gap: 18px;
 }
+.rl-outbound {
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 1fr);
+}
+@container (max-width: 375px) {
+  .rl-outbound .ant-radio-button-wrapper {
+    font-size: 12px;
+    padding-inline: 3px;
+  }
+}
 .rl-address {
   grid-template-columns: minmax(160px, 30%) minmax(0, 1fr) minmax(98px, 18%);
 }

@@ -32,6 +32,28 @@ afterEach(() => vi.restoreAllMocks());
 const dnsRetry = 'DNS 地区检测失败，点击重试';
 const checked_at = '2026-12-17T03:12:00Z';
 
+it('shows proxy DNS only for SOCKS5H and preserves latency and the other rows’ DNS checks', async () => {
+  const remote = { ...dynamic, protocol: 'socks5h', enabled: true, checked_at, health: 'ready' };
+  vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [remote, fixed]));
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(status(remote, { ...fixed, health: 'ready' }))
+    .mockResolvedValueOnce(new Msg(true, '', { millis: 32 }));
+  renderWithProviders(<RelayPage path="/relay#nodes" />);
+  await screen.findByText('出口正常');
+  const line = row(dynamic.label);
+  expect(line.getByText('SOCKS5H')).toBeTruthy();
+  expect(line.getByText('代理端解析')).toBeTruthy();
+  expect(line.queryByRole('button', { name: /实测 DNS/ })).toBeNull();
+  expect(row(fixed.label).getByRole('button', { name: /实测 DNS/ })).toBeTruthy();
+  fireEvent.click(line.getByRole('button', { name: '测延迟' }));
+  await screen.findByText('延迟 32 ms');
+  expect(post.mock.calls.map((call) => call[1])).toEqual([
+    { Action: '' },
+    { node: 'dynamic', current: 'Test1234', kind: 'latency' },
+  ]);
+});
+
 it('retries an unverified static DNS result once and keeps the previous warning out of the status column', async () => {
   const node = { ...fixed, checked_at, health: 'ready' };
   vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [fixed]));

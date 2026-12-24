@@ -31,7 +31,7 @@ import CopyLink from './CopyLink';
 import { missingShareAddress, readShareAddress } from './publicAddress';
 import { mixedLink, shareNode, type RelayNode } from './share';
 import IPTypeTag, { ipTypeNames } from './IPTypeTag';
-import type { IPChoice, IPType } from './parse';
+import { type IPChoice, type IPType, proxyOptions, remoteDNSHint } from './parse';
 
 type Row = {
   ip_type?: IPType;
@@ -39,6 +39,7 @@ type Row = {
   ip_type_detected?: IPType;
   sni?: string;
   royal_session?: string;
+  ipdunar_ref?: string;
   node_id: string;
   country: string;
   id: number;
@@ -52,7 +53,10 @@ type Check = NodeInfo & { qualityFailed?: boolean };
 const endpoint = '/panel/api/xray/relay';
 const pollLimit = 20;
 const pollInterval = 4000;
-const names: Record<string, string> = { direct: '服务器直连', socks: 'SOCKS5', http: 'HTTP' };
+const names: Record<string, string> = {
+  direct: '服务器直连',
+  ...Object.fromEntries(proxyOptions.map(({ value, label }) => [value, label])),
+};
 const dnsRetry = 'DNS 地区检测失败，点击重试';
 
 function unverifiedDNS(message?: string) {
@@ -131,25 +135,29 @@ function RelayDiagnostics({
   return (
     <>
       <div className="rl-diagnostics" aria-live="polite">
-        <button
-          type="button"
-          className={retryDNS && !checkingDNS ? 'rl-dns-retry' : undefined}
-          disabled={locked}
-          title={
-            row.royal_session
-              ? '点击检测当前会话的出口 IP 和 DNS 地区。' + hint
-              : '点击检测整条线路的出口 IP 和 DNS'
-          }
-          onClick={() => run('dns')}
-        >
-          {checkingDNS
-            ? '实测 DNS 地区 · 检测中…'
-            : retryDNS
-              ? locked
-                ? 'DNS 地区检测失败'
-                : dnsRetry
-              : '实测 DNS 地区 · ' + dnsStatus}
-        </button>
+        {row.protocol === 'socks5h' ? (
+          <span title={remoteDNSHint}>代理端解析</span>
+        ) : (
+          <button
+            type="button"
+            className={retryDNS && !checkingDNS ? 'rl-dns-retry' : undefined}
+            disabled={locked}
+            title={
+              row.royal_session
+                ? '点击检测当前会话的出口 IP 和 DNS 地区。' + hint
+                : '点击检测整条线路的出口 IP 和 DNS'
+            }
+            onClick={() => run('dns')}
+          >
+            {checkingDNS
+              ? '实测 DNS 地区 · 检测中…'
+              : retryDNS
+                ? locked
+                  ? 'DNS 地区检测失败'
+                  : dnsRetry
+                : '实测 DNS 地区 · ' + dnsStatus}
+          </button>
+        )}
         <button
           type="button"
           disabled={locked}
@@ -173,7 +181,7 @@ export default function RelayManager({ qualitySetting }: { qualitySetting: Quali
   const [royal, setRoyal] = useState<Row>();
   const [nextSession, setNextSession] = useState('');
   const [manualSession, setManualSession] = useState(false);
-  const [probe, setProbe] = useState<RoyalInfo>();
+  const [probe, setProbe] = useState<RoyalInfo & { switched?: boolean; previousIP?: string }>();
   const { sync: syncQuality } = qualitySetting;
   const [royalAction, setRoyalAction] = useState<'current' | 'change'>();
   const pendingRoyal = !!royalAction;
@@ -212,16 +220,17 @@ export default function RelayManager({ qualitySetting }: { qualitySetting: Quali
       const info = res.obj;
       syncQuality(info.quality_enabled, info.quality_source);
       if (info.server_time) setServerOffset(clockOffset(info.server_time));
-      setProbe(info);
+      setProbe({ ...info, switched: !!next, previousIP: checks.get(row.node_id)?.exit_ip });
       // Show the measured address immediately while the panel reloads its persisted checks.
       const ip = info.ip;
+      const revision = info.ipdunar_ref || next || row.royal_session;
       setChecks((current) => {
         const previous = current.get(row.node_id);
         if (!previous) return current;
         const measured = {
           ...previous,
           exit_ip: ip,
-          royal_session: next || row.royal_session,
+          royal_session: revision,
           quality: info.quality,
           qualityFailed: info.quality_enabled !== false && !info.quality,
         };
@@ -236,14 +245,26 @@ export default function RelayManager({ qualitySetting }: { qualitySetting: Quali
         });
       });
       if (next) {
-        setRoyal({ ...row, royal_session: next });
+        setRoyal({ ...row, royal_session: revision, ipdunar_ref: info.ipdunar_ref });
         setRows((current) =>
-          current.map((r) => (r.node_id === row.node_id ? { ...r, royal_session: next } : r)),
+          current.map((r) =>
+            r.node_id === row.node_id
+              ? { ...r, royal_session: revision, ipdunar_ref: info.ipdunar_ref }
+              : r,
+          ),
         );
         setManualSession(false);
-        setNextSession(suggestedSession(info, row.country, next, row.royal_session));
+        setNextSession(
+          suggestedSession(info, row.country, next, row.royal_session, !!row.ipdunar_ref),
+        );
       } else if (!manualSession) {
-        const suggestion = suggestedSession(info, row.country, row.royal_session, nextSession);
+        const suggestion = suggestedSession(
+          info,
+          row.country,
+          row.royal_session,
+          nextSession,
+          !!row.ipdunar_ref,
+        );
         if (suggestion) setNextSession(suggestion);
       }
     } catch {
@@ -363,7 +384,12 @@ export default function RelayManager({ qualitySetting }: { qualitySetting: Quali
       ]);
       setPolls(0);
       if (res.success && Array.isArray(res.obj)) {
-        setRows(res.obj);
+        // The session endpoint expects an opaque revision for ipdunar, never a username.
+        setRows(
+          res.obj.map((row) =>
+            row.ipdunar_ref ? { ...row, royal_session: row.ipdunar_ref } : row,
+          ),
+        );
         setError(actionError);
       } else {
         setError([actionError, res.msg || '节点列表读取失败'].filter(Boolean).join(' '));
@@ -448,7 +474,7 @@ export default function RelayManager({ qualitySetting }: { qualitySetting: Quali
     setProbe(n?.exit_ip && n.quality ? { ip: n.exit_ip, quality: n.quality } : undefined);
     setRoyalError('');
     setManualSession(false);
-    setNextSession(randomSession(row.royal_session));
+    setNextSession(randomSession(!!row.ipdunar_ref, row.royal_session));
   }
   const checked = royal && checks.get(royal.node_id);
   const active = royal && rows.find((row) => row.node_id === royal.node_id);
@@ -474,7 +500,7 @@ export default function RelayManager({ qualitySetting }: { qualitySetting: Quali
           <Button
             type="primary"
             icon={<DashboardOutlined aria-hidden />}
-            title="批量检测出口 IP 和 DNS，跳过已停用节点。延迟需单独点击测试。"
+            title="批量检测出口 IP 和 DNS，SOCKS5H 只测出口 IP。跳过已停用节点，延迟请单独测试。"
             disabled={busy || checking || !rows.some(canCheck)}
             onClick={() => check('all')}
           >
@@ -549,7 +575,9 @@ export default function RelayManager({ qualitySetting }: { qualitySetting: Quali
                 <strong>{v}</strong>
                 {r.royal_session && (
                   <div>
-                    <Tag color="geekblue">IPRoyal · {r.royal_session}</Tag>
+                    <Tag color="geekblue">
+                      {r.ipdunar_ref ? 'ipdunar · 动态会话' : 'IPRoyal · ' + r.royal_session}
+                    </Tag>
                   </div>
                 )}
               </div>
@@ -646,7 +674,7 @@ export default function RelayManager({ qualitySetting }: { qualitySetting: Quali
                       />
                     ))}
                   <RelayDiagnostics
-                    key={[r.node_id, r.royal_session, r.enabled].join(':')}
+                    key={[r.node_id, r.protocol, r.royal_session, r.enabled].join(':')}
                     row={r}
                     info={n}
                     disabled={
@@ -664,7 +692,9 @@ export default function RelayManager({ qualitySetting }: { qualitySetting: Quali
                       results().catch(() => setCheckError('无法更新检测结果，请刷新。'))
                     }
                   />
-                  {n?.Resolver && <Typography.Text type="secondary">{n.Resolver}</Typography.Text>}
+                  {r.protocol !== 'socks5h' && n?.Resolver && (
+                    <Typography.Text type="secondary">{n.Resolver}</Typography.Text>
+                  )}
                 </div>
               );
             },
@@ -681,11 +711,13 @@ export default function RelayManager({ qualitySetting }: { qualitySetting: Quali
                     <Tag color="red">已暂停 · 中国大陆 DNS</Tag>
                     <Typography.Text type="secondary">
                       {n.paused_at && new Date(n.paused_at).toLocaleString()}{' '}
-                      {n.Checking
-                        ? timedOut
-                          ? '复检超时，仍暂停'
-                          : '正在复检'
-                        : '复检确认非大陆 DNS 后恢复'}
+                      {r.protocol === 'socks5h'
+                        ? '请切回普通 SOCKS5 复检 DNS，换协议不会解除暂停'
+                        : n.Checking
+                          ? timedOut
+                            ? '复检超时，仍暂停'
+                            : '正在复检'
+                          : '复检确认非大陆 DNS 后恢复'}
                     </Typography.Text>
                   </div>
                 );
@@ -706,16 +738,27 @@ export default function RelayManager({ qualitySetting }: { qualitySetting: Quali
               if (!n.checked_at)
                 return (
                   <Tag>
-                    {r.royal_session && n.exit_ip ? '已测 IP · 待检 DNS' : '已启用 · 未检测'}
+                    {r.royal_session && n.exit_ip
+                      ? r.protocol === 'socks5h'
+                        ? '已测 IP'
+                        : '已测 IP · 待检 DNS'
+                      : '已启用 · 未检测'}
                   </Tag>
                 );
               const region = n.ResolverCountry || n.resolver_country;
-              const mismatch = region && r.country && region !== r.country;
+              const mismatch =
+                r.protocol !== 'socks5h' && region && r.country && region !== r.country;
               return (
                 <div className="rl-result">
                   <span>
                     <Tag color={mismatch || n.Failure ? 'orange' : 'green'}>
-                      {mismatch ? 'DNS 国家不符' : n.Failure ? '检测异常' : '正常'}
+                      {mismatch
+                        ? 'DNS 国家不符'
+                        : n.Failure
+                          ? '检测异常'
+                          : r.protocol === 'socks5h'
+                            ? '出口正常'
+                            : '正常'}
                     </Tag>
                   </span>
                   {(mismatch || (n.Failure && !unverifiedDNS(n.Failure))) && (
@@ -805,9 +848,10 @@ export default function RelayManager({ qualitySetting }: { qualitySetting: Quali
       />
       <Typography.Text type="secondary">
         点击 DNS 地区可复检，点击「测延迟」可查看经出口访问测试站的耗时。
-        {rows.some((r) => r.royal_session) && '已停用的 IPRoyal 节点也可单独测试，会消耗代理流量。'}
+        {rows.some((r) => r.royal_session) &&
+          '已停用的动态会话可单独测试，节点不会启用，检测会消耗代理流量。'}
         <br />
-        首次启用或配置变化后检测一次。检测到中国大陆 DNS
+        首次启用或配置变化后检测一次。SOCKS5H 不检测 DNS 地区。其他线路检测到中国大陆 DNS
         会立即暂停该节点，其他地区不符仅提醒。住宅代理故障时不会切换到直连。
       </Typography.Text>
       <StudioNet ref={editor} reload={load} />
@@ -822,7 +866,13 @@ export default function RelayManager({ qualitySetting }: { qualitySetting: Quali
       >
         <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
           <Space wrap>
-            当前会话 <Typography.Text code>{royal?.royal_session}</Typography.Text>
+            {royal?.ipdunar_ref ? (
+              <Typography.Text strong>ipdunar · 仅更换用户名中的会话号</Typography.Text>
+            ) : (
+              <>
+                当前会话 <Typography.Text code>{royal?.royal_session}</Typography.Text>
+              </>
+            )}
             <Button
               loading={royalAction === 'current'}
               disabled={pendingRoyal}
@@ -834,10 +884,25 @@ export default function RelayManager({ qualitySetting }: { qualitySetting: Quali
             </Button>
           </Space>
           <Typography.Text type="secondary">
-            检测当前 IP 不会更换会话。点击列表中的「实测 DNS 地区」或「测延迟」可分别测试。
+            检测当前 IP 不会更换会话。
+            {royal?.protocol === 'socks5h'
+              ? remoteDNSHint
+              : '点击列表中的「实测 DNS 地区」或「测延迟」可分别测试。'}
           </Typography.Text>
           {probe && royal && (
             <Space orientation="vertical" size={4}>
+              {probe.switched && !stale && (
+                <Typography.Text
+                  type={probe.previousIP === probe.ip ? 'warning' : 'success'}
+                  role="status"
+                >
+                  {probe.previousIP === probe.ip
+                    ? '会话已更换，但出口 IP 与上次相同。可重新生成会话号再试。'
+                    : probe.previousIP
+                      ? '会话已更换，出口 IP 已变化。'
+                      : '新会话已保存。'}
+                </Typography.Text>
+              )}
               <QualityLink source={qualitySetting.source} ip={probe.ip} display="exit" />
               {qualitySetting.enabled === false || probe.quality_enabled === false ? (
                 <Typography.Text type="secondary">IP 质量查询已关闭</Typography.Text>
@@ -891,7 +956,9 @@ export default function RelayManager({ qualitySetting }: { qualitySetting: Quali
                 disabled={pendingRoyal}
                 onClick={() => {
                   setManualSession(false);
-                  setNextSession(randomSession(royal?.royal_session, nextSession));
+                  setNextSession(
+                    randomSession(!!royal?.ipdunar_ref, royal?.royal_session, nextSession),
+                  );
                 }}
               >
                 随机生成

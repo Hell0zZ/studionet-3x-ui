@@ -18,6 +18,7 @@ import (
 
 type RelaySummary struct {
 	SNI            string         `json:"sni,omitempty"`
+	IPDunarRef     string         `json:"ipdunar_ref,omitempty"`
 	Session        string         `json:"royal_session,omitempty"`
 	IPType         string         `json:"ip_type,omitempty"`
 	IPTypeOverride string         `json:"ip_type_override,omitempty"`
@@ -144,6 +145,9 @@ func ReadRelays(userID, id int) (any, error) {
 		outbound := RelayRequest{Protocol: protocol}
 		if protocol == "http" || protocol == "socks" {
 			outbound = routes.relayRequest(target)
+			if managed && outbound.Protocol == relaySOCKS5H {
+				protocol = relaySOCKS5H
+			}
 		}
 		line := profileData.Lines[b.Node]
 		if managed && line != nil {
@@ -165,6 +169,9 @@ func ReadRelays(userID, id int) (any, error) {
 				if line != nil {
 					row.Country = line.Country
 					row.Session = outbound.providerSession(line)
+					if strings.HasPrefix(row.Session, "ipdunar:") {
+						row.IPDunarRef, row.Session = row.Session, ""
+					}
 				}
 			}
 			list = append(list, row)

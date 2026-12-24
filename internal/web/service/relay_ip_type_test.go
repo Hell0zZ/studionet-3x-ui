@@ -289,3 +289,38 @@ func TestRelayIPTypeEdit(t *testing.T) {
 		t.Fatal("reset failed or changed the disabled state")
 	}
 }
+
+func TestRelayIPDunarImport(t *testing.T) {
+	setupBulkDB(t)
+	r := sampleRelay(1)
+	r.Provider, r.Host, r.Port = "ipdunar", "as.ipdunar.com", 7777
+	r.Username = "ipdunar_demo-type-mob-region-my-session-Abcd3333-sesstime-30"
+	for _, host := range []string{"as.ipdunar.com", "GATE.IPDUNAR.COM", "as.ipdunar.com.example", "notipdunar.com", "geo.iproyal.com"} {
+		check := r
+		check.Host = host
+		if check.valid() != (host == "as.ipdunar.com" || host == "GATE.IPDUNAR.COM") {
+			t.Errorf("unexpected provider validation for %q", host)
+		}
+	}
+	bad := r
+	bad.Port = 12321
+	if bad.valid() {
+		t.Fatal("accepted unexpected gateway port")
+	}
+	created, err := r.Create(1, nil)
+	if err != nil || created.IPType != "dynamic" {
+		t.Fatalf("ipdunar create failed: %v", err)
+	}
+	rows, err := ReadRelays(1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := rows.([]RelaySummary)[0]
+	if row.Session != "" || row.IPType != "dynamic" || row.Country != "MY" || strings.Contains(string(mustJSON(t, row)), "Abcd3333") {
+		t.Fatal("leaked session or incorrect classification")
+	}
+	got, err := ReadRelayProxy(1, row.NodeID)
+	if err != nil || got.Provider != r.Provider || got.Username != r.Username || got.Password != r.Password || got.Protocol != "socks" || got.Host != r.Host || got.Port != r.Port {
+		t.Fatal("saved ipdunar proxy did not round-trip through the node editor")
+	}
+}

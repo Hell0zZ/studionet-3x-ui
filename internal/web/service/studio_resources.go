@@ -71,10 +71,11 @@ func readStudioRule(raw json.RawMessage) (studioRule, error) {
 }
 
 type studioRoutes struct {
-	protocols map[string]string
-	outbounds map[string]json.RawMessage
-	reserved  map[string]bool
-	rules     []studioRule
+	preResolve bool
+	protocols  map[string]string
+	outbounds  map[string]json.RawMessage
+	reserved   map[string]bool
+	rules      []studioRule
 }
 
 func parseStudioRoutes(cfg *xray.Config) (*studioRoutes, error) {
@@ -128,6 +129,12 @@ func parseStudioRoutes(cfg *xray.Config) (*studioRoutes, error) {
 		return nil, errStudioRoute
 	}
 	for key, raw := range routing {
+		if strings.EqualFold(key, "domainStrategy") {
+			var strategy string
+			if key != "domainStrategy" || json.Unmarshal(raw, &strategy) != nil || (strategy != "" && !strings.EqualFold(strategy, "AsIs")) {
+				r.preResolve = true
+			}
+		}
 		// Reject shadow copies that might replace the checked list when
 		// encoding/json matches struct fields case-insensitively.
 		if strings.EqualFold(key, "rules") && key != "rules" || strings.EqualFold(key, "script") && string(raw) != `""` && string(raw) != "null" {
@@ -168,13 +175,17 @@ func (r *studioRoutes) validOutbound(b model.StudioBinding) bool {
 		return false
 	}
 	req := r.relayRequest(target)
+	if req.Protocol == relaySOCKS5H && r.preResolve {
+		return false
+	}
 	return req.Username != "" && req.Password != "" && resourceHash(req.outbound(target)) == b.OutboundHash
 }
 
 func (r *studioRoutes) relayRequest(target string) RelayRequest {
 	protocol := r.protocols[target]
 	var ob struct {
-		Settings struct {
+		TargetStrategy string
+		Settings       struct {
 			Servers []struct {
 				Address string
 				Port    int
@@ -188,6 +199,9 @@ func (r *studioRoutes) relayRequest(target string) RelayRequest {
 	server := ob.Settings.Servers[0]
 	if len(server.Users) != 1 || server.Address == "" || server.Port < 1 || server.Port > 65535 {
 		return RelayRequest{}
+	}
+	if protocol == "socks" && ob.TargetStrategy == "AsIs" {
+		protocol = relaySOCKS5H
 	}
 	user := server.Users[0]
 	req := RelayRequest{Protocol: protocol, Host: server.Address, Port: server.Port, Username: user.User, Password: user.Pass}

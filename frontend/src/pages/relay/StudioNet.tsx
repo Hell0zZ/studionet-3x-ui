@@ -415,7 +415,7 @@ export default function StudioNet({
               fixed={manualType === 'static'}
               onImport={(code) => {
                 setManualType(undefined);
-                if (code) setCountry(code);
+                if (code !== undefined) setCountry(code);
               }}
               retry={() => void proxy.open(line.node_id)}
             />

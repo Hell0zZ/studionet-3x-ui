@@ -42,7 +42,7 @@ func (r RelayDiagnosis) target(owner int) (studioItem, error) {
 		if n.RoyalSession != r.Current {
 			return studioItem{}, errDiagnosisChanged
 		}
-		if (!n.canProbe() && !n.disabledRoyal()) || relayApplying(n.InboundID) || (r.Kind == "dns" && n.RoyalSession == "") {
+		if (!n.canProbe() && !n.disabledRoyal()) || relayApplying(n.InboundID) || (r.Kind == "dns" && (n.RoyalSession == "" || n.remoteDNS)) {
 			return studioItem{}, errDiagnosisUnavailable
 		}
 		return n, nil
@@ -65,7 +65,7 @@ func diagnosisClient(ctx context.Context, owner int, n studioItem) (*http.Client
 	if err != nil || b.OutboundHash != n.royalHash || b.Inbound != n.InboundID {
 		return nil, nil, errDiagnosisChanged
 	}
-	return studioOutboundClient(req.outbound("probe"), n.DNS.Provider)
+	return studioOutboundClient(req.outbound("probe"), n.probePolicy().Provider)
 }
 
 func (r RelayDiagnosis) Run(ctx context.Context, owner int) (RelayMeasurement, error) {
@@ -100,7 +100,7 @@ func (r RelayDiagnosis) measure(ctx context.Context, owner int, n studioItem, c 
 	if r.Kind == "latency" {
 		// No additional request. Only a changed dynamic exit needs a write.
 		start := time.Now()
-		ip, err := probeExit(ctx, c)
+		ip, err := probeExit(ctx, c, n.remoteDNS)
 		elapsed := time.Since(start)
 		if err != nil || ip == "" {
 			return result, errors.New("延迟检测失败，请检查出口连接")

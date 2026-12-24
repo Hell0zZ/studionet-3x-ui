@@ -56,7 +56,7 @@ var (
 // replacing a session already changed by another subscriber or the panel.
 // Never expose an outbound hash, session ID or provider credentials.
 func studioDynamicStatus(n studioItem, g model.StudioGrant, enabled bool) *StudioDynamicStatus {
-	if n.Kind != "residential" || n.RoyalSession == "" || n.royalHash == "" || !inScope(g, n.studioRow) || !g.Enabled {
+	if n.Kind != "residential" || !royalID.MatchString(n.RoyalSession) || n.royalHash == "" || !inScope(g, n.studioRow) || !g.Enabled {
 		return nil
 	}
 	mac := hmac.New(sha256.New, dynamicVersionKey)

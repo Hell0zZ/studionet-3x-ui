@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"strings"
 	"testing"
 )
@@ -186,5 +187,135 @@ func TestRoyalMeasuredExit(t *testing.T) {
 				t.Fatal("stale session updated exit")
 			}
 		})
+	}
+}
+
+func TestRoyalIPDunarRotation(t *testing.T) {
+	for _, tt := range []struct {
+		in, proto, host, provider string
+		disabled                  bool
+	}{
+		{"shadowsocks", "socks", "gate.ipdunar.com", "ipdunar", true},
+		{"vless", "socks5h", "as.ipdunar.com", "", false},
+		{"shadowsocks", "socks5h", "gate.ipdunar.com", "ipdunar", false},
+		{"vless", "socks", "as.ipdunar.com", "ipdunar", true},
+	} {
+		t.Run(tt.in+"-"+tt.proto, func(t *testing.T) {
+			setupBulkDB(t)
+			r := sampleRelay(1)
+			r.Host, r.Port, r.Protocol, r.Provider, r.Inbound = tt.host, 7777, tt.proto, tt.provider, tt.in
+			r.Username = "ipdunar_demo-type-mob-region-any-session-test1234-sesstime-30"
+			r.Password = "not-a-password_session-test1234"
+			if _, err := r.Create(1, nil); err != nil {
+				t.Fatal(err)
+			}
+			n := studioSelectAll(t).Nodes[0]
+			if tt.disabled {
+				if err := studioDB().Model(&model.Inbound{}).Where("id = ?", n.InboundID).Update("enable", false).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			read := func() RelaySummary {
+				t.Helper()
+				v, err := ReadRelays(1, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				row := v.([]RelaySummary)[0]
+				if row.Enabled == tt.disabled || row.Session != "" || row.IPDunarRef == "" || row.Protocol != tt.proto || row.NodeID != n.ID {
+					t.Fatal("node identity/status or action missing")
+				}
+				return row
+			}
+			old := read()
+			if old.IPDunarRef != n.RoyalSession || strings.Contains(string(mustJSON(t, old)), "test1234") {
+				t.Fatal("wrong or exposed revision")
+			}
+			if studioDynamicStatus(n, model.StudioGrant{Enabled: true, Scope: "all"}, true) != nil {
+				t.Fatal("admin action exposed to subscriber")
+			}
+			a := RoyalAction{Node: n.ID, Current: old.IPDunarRef}
+			if err := a.Run(1, func(in RelayRequest) (string, error) {
+				if in.Username != r.Username || in.Password != r.Password {
+					t.Fatal("check changed credentials")
+				}
+				return "192.0.2.1", nil
+			}, nil); err != nil || read() != old {
+				t.Fatal("test current", err)
+			}
+			const wantUser = "ipdunar_demo-type-mob-region-any-session-next1234-sesstime-30"
+			probe := func(in RelayRequest) (string, error) {
+				if in.Username != wantUser || in.Password != r.Password || in.Host != r.Host || in.Protocol != r.Protocol || in.Port != r.Port || in.Country != r.Country {
+					t.Fatal("changed a non-session field")
+				}
+				return "198.51.100.7", nil
+			}
+			bad := func(RelayRequest) (string, error) { t.Fatal("unauthorized probe"); return "", nil }
+			apply := func() error {
+				if !relayApplying(n.InboundID) {
+					t.Fatal("switch not protected")
+				}
+				return nil
+			}
+			for _, id := range []string{"bad", "abcd-555", "test1234", "TEST1234", "long-1234"} {
+				a.Next = id
+				if a.Run(1, bad, apply) == nil {
+					t.Fatal("invalid session")
+				}
+			}
+			a.Next = "next1234"
+			if a.Run(2, bad, apply) == nil {
+				t.Fatal("foreign owner")
+			}
+			offline := errors.New("offline")
+			if a.Run(1, func(RelayRequest) (string, error) { return "", offline }, apply) == nil || read() != old {
+				t.Fatal("changed after failed test")
+			}
+			calls := 0
+			if a.Run(1, probe, func() error {
+				calls++
+				if calls == 1 {
+					return offline
+				}
+				return apply()
+			}) == nil || calls != 2 || read() != old {
+				t.Fatal("reload rollback failed")
+			}
+			if err := a.Run(1, probe, apply); err != nil {
+				t.Fatal(err)
+			}
+			now := read()
+			if now.IPDunarRef == old.IPDunarRef || now.Port != old.Port || now.ID != old.ID || a.Run(1, bad, apply) == nil {
+				t.Fatal("stale revision or identity")
+			}
+			saved, err := ReadRelayProxy(1, n.ID)
+			if err != nil || saved.Username != wantUser || saved.Password != r.Password || saved.Provider != r.Provider || saved.Protocol != r.Protocol {
+				t.Fatal("incorrect persisted credentials", err)
+			}
+			after := studioRequest(t, StudioRequest{}).Nodes[0]
+			if after.IP != "198.51.100.7" || after.RoyalSession != now.IPDunarRef || after.RoyalMinutes != 30 || after.RoyalExpiresAt <= 0 || after.Enabled == tt.disabled {
+				t.Fatal("incorrect measured IP, countdown or enabled status")
+			}
+		})
+	}
+}
+
+func TestRoyalIPDunarLifetime(t *testing.T) {
+	r := sampleRelay(1)
+	r.Host, r.Port, r.Provider = "gate.ipdunar.com", 7777, "ipdunar"
+	r.Username = "ipdunar_demo-region-my-session-1234ABCD-sesstime-30"
+	next := r
+	next.Username = strings.Replace(r.Username, "-30", "-15", 1)
+	if !r.onlyRoyalLifetimeChanged(next) || next.royalMinutes() != 15 || next.IPDunarRef() != r.IPDunarRef() {
+		t.Fatal("duration changed session")
+	}
+	next.Password += "x"
+	if r.onlyRoyalLifetimeChanged(next) || next.IPDunarRef() == r.IPDunarRef() {
+		t.Fatal("failed to invalidate revision")
+	}
+	for _, line := range []*StudioLine{{RelayProvider: "generic"}, {RelayProvider: "iproyal"}, {IPTypeOverride: "static"}} {
+		if r.providerSession(line) != "" {
+			t.Fatal("override ignored")
+		}
 	}
 }

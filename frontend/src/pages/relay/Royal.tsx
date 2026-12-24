@@ -5,7 +5,7 @@ import { HttpUtil } from '@/utils';
 import { QualityLink, RoyalQuality, type RoyalInfo } from './RoyalQuality';
 import { useRoyalClock, clockOffset } from './useRoyalClock';
 import QualitySwitch, { type QualitySetting } from './QualitySwitch';
-import { royalGateway, royalLifetime, royalSession } from './parse';
+import { type Provider, ipdunarInfo, royalGateway, royalLifetime, royalSession } from './parse';
 
 type Info = RoyalInfo & Record<string, unknown>;
 const fields: Record<string, string> = {
@@ -31,13 +31,16 @@ const fields: Record<string, string> = {
   threat: '威胁',
   fraud_score: '风险分',
 };
-export function randomSession(...exclude: (string | undefined)[]) {
-  const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+export function randomSession(dunar: boolean, ...exclude: (string | undefined)[]) {
+  const alphabet = dunar
+    ? 'abcdefghijklmnopqrstuvwxyz0123456789'
+    : 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const cutoff = 256 - (256 % alphabet.length);
   let id: string;
   do {
     id = '';
     for (const n of crypto.getRandomValues(new Uint8Array(12))) {
-      if (n < 248) id += alphabet[n % 62];
+      if (n < cutoff) id += alphabet[n % alphabet.length];
       if (id.length === 8) break;
     }
   } while (id.length < 8 || exclude.includes(id));
@@ -50,6 +53,7 @@ export function suggestedSession(
   country: string,
   current?: string,
   previous?: string,
+  dunar = false,
 ) {
   const q = info.quality;
   if (
@@ -64,7 +68,7 @@ export function suggestedSession(
     q.passed !== false
   )
     return '';
-  return randomSession(current, previous);
+  return randomSession(dunar, current, previous);
 }
 
 // The server supplies an absolute expiry. Only the visible countdown ticks, never the table.
@@ -93,9 +97,11 @@ export function RoyalCountdown({ deadline, minutes }: { deadline: number; minute
 }
 
 export default function Royal({
+  provider,
   lock,
   qualitySetting,
 }: {
+  provider: Provider;
   lock: (v: boolean) => void;
   qualitySetting: QualitySetting;
 }) {
@@ -106,7 +112,15 @@ export default function Royal({
   const username = Form.useWatch('username', form);
   const protocol = Form.useWatch('protocol', form);
   const country = Form.useWatch('country', form);
-  const session = royalSession(password);
+  const dunar =
+    provider !== 'iproyal' && (protocol === 'socks' || protocol === 'socks5h')
+      ? ipdunarInfo(host, port, username)
+      : undefined;
+  const session = dunar
+    ? dunar.session
+    : provider !== 'ipdunar' && royalGateway(host, port)
+      ? royalSession(password)
+      : undefined;
   const input = { host, port, protocol, username, password, country };
   const [result, setResult] = useState<{
     input: typeof input;
@@ -140,27 +154,36 @@ export default function Royal({
     result.info.quality_enabled !== false
   )
     setResult({ input, info: { ip: result.info.ip, quality_enabled: false } });
-  if (!royalGateway(host, port) || !session) return null;
-  const lifetime = royalLifetime(password);
+  if (!session) return null;
+  const lifetime = dunar ? dunar.duration : royalLifetime(password);
   const { info, error, suggestion, serverOffset = 0 } = result ?? {};
   async function check(change: boolean) {
     if (pending) return;
     const id = ++seq.current;
-    const candidateSession = change ? suggestion || randomSession(session) : session;
-    const candidate = change
-      ? password.replace('_session-' + session, '_session-' + candidateSession)
-      : password;
+    const candidateSession = change ? suggestion || randomSession(!!dunar, session) : session;
+    const candidate = { ...input };
+    if (change) {
+      if (dunar)
+        candidate.username = username.replace(
+          '-session-' + session,
+          '-session-' + candidateSession,
+        );
+      else
+        candidate.password = password.replace(
+          '_session-' + session,
+          '_session-' + candidateSession,
+        );
+    }
     setPending(change ? 'change' : 'test');
     lock(true);
     setResult(undefined);
     try {
-      const msg = await HttpUtil.post<Info>(
-        '/panel/api/xray/relay/iproyal',
-        { ...input, password: candidate },
-        { silent: true },
-      );
+      const msg = await HttpUtil.post<Info>('/panel/api/xray/relay/iproyal', candidate, {
+        silent: true,
+      });
       if (
         seq.current !== id ||
+        form.getFieldValue('username') !== username ||
         form.getFieldValue('password') !== password ||
         form.getFieldValue('country') !== country
       )
@@ -171,13 +194,16 @@ export default function Royal({
       }
       qualitySetting.sync(msg.obj.quality_enabled, msg.obj.quality_source);
       if (change) {
-        form.resetFields(['password']);
-        form.setFieldValue('password', candidate);
+        if (dunar) form.setFieldValue('username', candidate.username);
+        else {
+          form.resetFields(['password']);
+          form.setFieldValue('password', candidate.password);
+        }
       }
       setResult({
-        input: { ...input, password: candidate },
+        input: candidate,
         info: msg.obj,
-        suggestion: suggestedSession(msg.obj, country, candidateSession, suggestion),
+        suggestion: suggestedSession(msg.obj, country, candidateSession, suggestion, !!dunar),
         serverOffset: clockOffset(msg.obj.server_time),
       });
     } catch {
@@ -192,7 +218,9 @@ export default function Royal({
     <div style={{ marginBottom: 18 }}>
       <Space orientation="vertical" style={{ width: '100%' }} size={12}>
         <Space wrap>
-          <Typography.Text strong>IPRoyal 动态住宅</Typography.Text>
+          <Typography.Text strong>
+            {dunar ? 'ipdunar · 手动换 IP' : 'IPRoyal 动态住宅'}
+          </Typography.Text>
           <Typography.Text type="secondary">当前会话 {session}</Typography.Text>
           {lifetime && (
             <Typography.Text type="secondary">
@@ -202,7 +230,7 @@ export default function Royal({
         </Space>
         <Space wrap>
           <Button
-            disabled={!username || !!pending || qualitySetting.busy}
+            disabled={!username || !password || !!pending || qualitySetting.busy}
             loading={pending === 'test'}
             onClick={() => check(false)}
           >
@@ -210,7 +238,7 @@ export default function Royal({
           </Button>
           <Button
             type="primary"
-            disabled={!username || !!pending || qualitySetting.busy}
+            disabled={!username || !password || !!pending || qualitySetting.busy}
             loading={pending === 'change'}
             onClick={() => check(true)}
           >

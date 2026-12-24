@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { parseProxy } from '@/pages/relay/parse';
+import { parseProxy, importProxy } from '@/pages/relay/parse';
 it.each([
   'example.org:8080:demo:p@ss:x',
   'demo:p@ss:x@example.org:8080',
@@ -29,7 +29,8 @@ it.each([
 it.each([
   ['http', 'http'],
   ['socks5', 'socks'],
-  ['socks5h', 'socks'],
+  ['socks5h', 'socks5h'],
+  ['SOCKS5H', 'socks5h'],
 ])('reads %s proxies from curl without using the request URL', (scheme, protocol) => {
   const fields = { host: 'proxy.example', port: 8080, username: 'demo', protocol };
   expect(
@@ -48,6 +49,15 @@ it.each([
   ).toEqual({ ...fields, password: 'a b:%40@' });
 });
 
+it('recognizes explicit curl SOCKS switches without accepting conflicting proxies', () => {
+  expect(
+    parseProxy('curl --socks5-hostname host:1080 -U demo:pass https://target.example')?.protocol,
+  ).toBe('socks5h');
+  expect(parseProxy('curl --socks5-hostname="host:1080" -U demo:pass')?.protocol).toBe('socks5h');
+  expect(parseProxy('curl --socks5 host:1080 -U demo:pass')?.protocol).toBe('socks');
+  expect(parseProxy('curl --socks5-hostname host:1080 -x http://demo:pass@proxy:80')).toBeNull();
+});
+
 it('handles continued curl lines, reversed options, quoted values and bracketed IPv6', () => {
   expect(
     parseProxy('curl --proxy-user="test:pass" \\\r\n --proxy="socks5h://[2001:db8::1]:1080"'),
@@ -56,7 +66,7 @@ it('handles continued curl lines, reversed options, quoted values and bracketed 
     port: 1080,
     username: 'test',
     password: 'pass',
-    protocol: 'socks',
+    protocol: 'socks5h',
   });
 });
 
@@ -164,4 +174,87 @@ it('exports an independent SIP002 link and TCP-only Clash profile', () => {
   expect(result.yaml).toContain('"type":"ss"');
   expect(result.yaml).toContain('"udp":false');
   expect(shareSS('a', 'invalid/test', 1, 'demo')).toBeNull();
+});
+
+const dunarUser = 'ipdunar_demo_test-type-mob-region-my-session-AbCd1234-sesstime-30';
+const dunarGateway = 'as.ipdunar.com:7777';
+it.each([
+  dunarGateway + ':' + dunarUser + ':fake',
+  'socks5://' + dunarUser + ':fake@' + dunarGateway,
+  'socks5h://' + dunarUser + ':fake@' + dunarGateway,
+  dunarUser + ':fake@' + dunarGateway,
+  dunarGateway + '@' + dunarUser + ':fake',
+  'curl -x socks5h://' + dunarUser + ':fake@' + dunarGateway + ' http://check.example',
+])('parses ipdunar SOCKS5 format %# without modifying the account', (raw) => {
+  expect(parseProxy(raw)).toEqual({
+    host: 'as.ipdunar.com',
+    port: 7777,
+    protocol: raw.includes('socks5h://') ? 'socks5h' : 'socks',
+    username: dunarUser,
+    password: 'fake',
+  });
+});
+
+it('distinguishes reversed ipdunar credentials, URL escapes and literal secrets', () => {
+  const gateway = 'gate.ipdunar.com:7777';
+  const user = dunarUser.replace('region-my', 'region-any');
+  const info = { host: 'gate.ipdunar.com', port: 7777, username: user, protocol: 'socks' };
+  expect(
+    parseProxy(
+      'curl -x socks5h://' + user + ':test%40key%3A1@' + gateway + ' http\\://check.example',
+    ),
+  ).toEqual({
+    ...info,
+    protocol: 'socks5h',
+    password: 'test@key:1',
+  });
+  for (const password of ['123456', 'a:b@c%23']) {
+    expect(parseProxy(gateway + '@' + user + ':' + password)).toEqual({ ...info, password });
+  }
+  expect(parseProxy('demo:1234@proxy.example:8080')).toEqual({
+    host: 'proxy.example',
+    port: 8080,
+    username: 'demo',
+    password: '1234',
+  });
+  expect(parseProxy('socks5://user:key@host:1234')?.protocol).toBe('socks');
+  expect(parseProxy('socks5h://user:key@host:1234')?.protocol).toBe('socks5h');
+});
+
+it.each([
+  'as.ipdunar.com:7777@user:',
+  'gate.ipdunar.com:7777@:pass',
+  'gate.ipdunar.com:7778@ipdunar_demo:1234',
+  'as.ipdunar.com.example:7777@ipdunar_demo:1234',
+  'as.ipdunar.com:7777@ambiguous:1234',
+  'as.ipdunar.com:7777@user:pass\nother:80:name:pass',
+  'socks5h://user:p%0A@as.ipdunar.com:7777',
+  'socks5://user:key@as.ipdunar.com:65536',
+  'socks5://user:pass@as.ipdunar.com:7777?x=y',
+  'socks5h://user:bad%gg@as.ipdunar.com:7777',
+  'curl -x socks5h://demo:fake@as.ipdunar.com:7777 http://check.example ; echo text',
+])('rejects unsafe or malformed imports %#', (text) => expect(parseProxy(text)).toBeNull());
+
+it('uses only the ipdunar username region and never infers a country for unknown or conflicting regions', () => {
+  for (const [region, country] of [
+    ['MY', 'MY'],
+    ['br', 'BR'],
+    ['any', ''],
+    ['zz', ''],
+    ['my-region-th', ''],
+  ]) {
+    const user = dunarUser.replace('region-my', 'region-' + region);
+    const raw = 'socks5h://' + user + ':fake_country-th@GATE.IPDUNAR.COM:7777';
+    const data = importProxy(
+      raw,
+      'iproyal',
+      () => {
+        throw new Error('unexpected parse failure');
+      },
+      'edit',
+    );
+    expect(data?.provider).toBe('ipdunar');
+    expect(data?.country).toBe(country);
+    expect(data?.proxy.username).toBe(user);
+  }
 });

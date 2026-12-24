@@ -365,3 +365,45 @@ it('never fetches or exposes upstream fields for a direct node', async () => {
   expect(editor.queryByLabelText('密码')).toBeNull();
   expect(get.mock.calls.map(([path]) => path)).toEqual([endpoint]);
 });
+
+it('edits an existing proxy via ipdunar without inheriting the old country or provider controls', async () => {
+  const { post } = await renderNodes([{ ...node, ip_type_override: 'static' }]);
+  const editor = await edit();
+  const source = await editor.findByLabelText<HTMLInputElement>('快速导入');
+  const username = 'ipdunar_demo-type-mob-region-my-session-Test1234-sesstime-30';
+  const paste = (s: string) => fireEvent.paste(source, { clipboardData: { getData: () => s } });
+  paste(
+    'socks5h://' +
+      username.replace('region-my', 'region-any') +
+      ':new-secret@gate.ipdunar.com:7777',
+  );
+  expect(editor.getByText(/上游代理解析收到的域名/)).toBeTruthy();
+  expect(editor.getByText(/地区不限/)).toBeTruthy();
+  expect(editor.queryByText('泰国 · TH')).toBeNull();
+  expect(editor.getByRole<HTMLButtonElement>('button', { name: '保存修改' }).disabled).toBe(true);
+  paste('as.ipdunar.com:7777@' + username + ':new-secret');
+  expect(editor.getByText('马来西亚 · MY')).toBeTruthy();
+  expect(editor.getByText('动态 IP')).toBeTruthy();
+  expect(editor.getByText(/会话 Test1234.*30/)).toBeTruthy();
+  expect(source.value).toBe('');
+  fireEvent.click(editor.getByText('保存修改'));
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      endpoint + '/proxy',
+      {
+        node: node.node_id,
+        label: node.label,
+        revision: savedProxy.revision,
+        protocol: 'socks5h',
+        country: 'MY',
+        provider: 'ipdunar',
+        ip_type: 'auto',
+        host: 'as.ipdunar.com',
+        port: 7777,
+        username,
+        password: 'new-secret',
+      },
+      expect.objectContaining({ silent: true }),
+    ),
+  );
+});

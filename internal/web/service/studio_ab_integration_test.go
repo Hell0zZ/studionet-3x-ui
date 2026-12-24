@@ -545,3 +545,87 @@ func TestStudioAutomaticSubscriptionIsolation(t *testing.T) {
 		})
 	}
 }
+
+// Two real Xray hops, a personal subscription and an authenticated loopback
+// SOCKS server. Inspect CONNECT itself, not a config string or TLS SNI.
+func TestStudioSOCKS5HWire(t *testing.T) {
+	for _, proto := range []string{"vless", "ss"} {
+		t.Run(proto, func(t *testing.T) {
+			f, _ := newABFixture(t, proto, 0)
+			ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			id := f.nodes[0].ID
+			info, err := ReadRelayProxy(1, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := sampleRelay(1)
+			r.Protocol, r.Host, r.Port = relaySOCKS5H, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port
+			r.Username, r.Password = "u", "p"
+			change := RelayProxyChange{Node: id, Revision: info.Revision, RelayRequest: r}
+			if err := change.Apply(1, nil); err != nil {
+				t.Fatal(err)
+			}
+			f.start()
+			_, token := f.create("H", 1)
+			client, stop, err := studioClient(f.feed(token, 1)[1], "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stop()
+			for _, tc := range []struct{ dest, want string }{
+				{"demo.invalid:443", "\x03\x0cdemo.invalid"},
+				{"192.0.2.7:443", "\x01\xc0\x00\x02\x07"},
+			} {
+				raw, err := client.Transport.(*http.Transport).DialContext(t.Context(), "tcp", tc.dest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer raw.Close()
+				go func() { _, _ = io.WriteString(raw, "probe") }()
+				end := time.Now().Add(10 * time.Second)
+				_ = ln.SetDeadline(end)
+				c, err := ln.Accept()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer c.Close()
+				_ = c.SetDeadline(end)
+				read := func(n int) []byte {
+					t.Helper()
+					b := make([]byte, n)
+					if _, err := io.ReadFull(c, b); err != nil {
+						t.Fatal(err)
+					}
+					return b
+				}
+				hello := read(2)
+				if hello[0] != 5 || !bytes.Contains(read(int(hello[1])), []byte{2}) {
+					t.Fatal("SOCKS5 authentication not offered")
+				}
+				if _, err := c.Write([]byte{5, 2}); err != nil {
+					t.Fatal(err)
+				}
+				if string(read(5)) != "\x01\x01u\x01p" {
+					t.Fatal("invalid mock authentication")
+				}
+				if _, err := c.Write([]byte{1, 0}); err != nil {
+					t.Fatal(err)
+				}
+				if string(read(4)) != "\x05\x01\x00"+tc.want[:1] || string(read(len(tc.want)+1)) != tc.want[1:]+"\x01\xbb" {
+					t.Fatal("wrong SOCKS CONNECT destination", tc.dest)
+				}
+				if _, err := c.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 80}); err != nil {
+					t.Fatal(err)
+				}
+				if string(read(5)) != "probe" {
+					t.Fatal("traffic did not reach SOCKS exit")
+				}
+				t.Logf("SOCKS CONNECT %s ATYP=%d; payload received", tc.dest, tc.want[0])
+			}
+		})
+	}
+}
