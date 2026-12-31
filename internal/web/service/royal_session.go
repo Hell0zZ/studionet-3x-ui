@@ -119,7 +119,7 @@ func (a RoyalAction) read(tx *gorm.DB, owner int) (model.StudioBinding, string, 
 func (a RoyalAction) saveExit(owner int, expected model.StudioBinding, ip string, started int64, report *ipquality.Report) error {
 	studioLock.Lock()
 	defer studioLock.Unlock()
-	return studioDB().Transaction(func(tx *gorm.DB) error {
+	err := studioDB().Transaction(func(tx *gorm.DB) error {
 		if a.authorize != nil {
 			if err := a.authorize(tx, a.Next); err != nil {
 				return err
@@ -172,6 +172,10 @@ func (a RoyalAction) saveExit(owner int, expected model.StudioBinding, ip string
 		}
 		return nil
 	})
+	if err == nil {
+		dirtyStudioFeeds(owner, "")
+	}
+	return err
 }
 
 // Probe outside the write transaction. Compare the binding and session again before committing.

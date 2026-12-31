@@ -17,7 +17,11 @@ import (
 // subscription token sent in a URL by mistake, even for rejected requests.
 func SkipStudioQueryLog(c *gin.Context) bool {
 	u := c.Request.URL
-	return u.RawQuery != "" && (strings.HasSuffix(u.Path, "/studionet/v1/nodes") || strings.HasSuffix(u.Path, "/studionet/v1/nodes/ip"))
+	if u.RawQuery == "" {
+		return false
+	}
+	path := strings.TrimRight(u.Path, "/")
+	return strings.HasSuffix(path, "/studionet/v1/nodes") || strings.HasSuffix(path, "/studionet/v1/nodes/ip") || strings.HasSuffix(path, StudioEventsPath)
 }
 
 // StudioDynamic accepts only subscription credentials. The panel session and

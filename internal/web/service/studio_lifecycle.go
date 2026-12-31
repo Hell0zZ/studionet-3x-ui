@@ -115,6 +115,7 @@ func switchStudioInbound(b model.StudioBinding, enable bool, save func(*gorm.DB)
 		}
 		needRestart = gates[b.Node] == nil || enable && !studioGateMatchesLocked(b)
 		setStudioNodeDisabledLocked(b.Node, !enable || needRestart)
+		InvalidateStudioEvents()
 		return nil
 	})
 	return needRestart, err
@@ -145,6 +146,7 @@ func (s *InboundService) SetPanelInboundEnable(id int, enable bool) (bool, error
 		return false, errors.New("设置已保存，节点尚未生效，请检查内核和专属路由")
 	}
 	setStudioNodeDisabledLocked(b.Node, false)
+	InvalidateStudioEvents()
 	return false, nil
 }
 

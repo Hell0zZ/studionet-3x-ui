@@ -424,6 +424,9 @@ func storeObservation(owner int, n studioItem, o Observation) error {
 		l.Observation = o
 		return saveProfile(db, owner, p)
 	})
+	if err == nil {
+		dirtyStudioFeeds(owner, "")
+	}
 	if err == nil && resume {
 		setStudioDNSBlockedLocked(n.ID, false)
 	}

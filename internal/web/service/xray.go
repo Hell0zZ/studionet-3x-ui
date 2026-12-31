@@ -1615,6 +1615,7 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 		if event.Event == "" {
 			return
 		}
+		InvalidateStudioEvents()
 		event.Duration = time.Since(start)
 		_, event.Exit = previous.LifecycleState()
 		event.Log(event.Event == "start_failed" || event.Event == "apply_failed" || event.Event == "config_rejected" || event.StopResult == "failed")
@@ -2078,6 +2079,7 @@ func (s *XrayService) StopXrayFrom(origin XrayOrigin) error {
 	}
 	start := time.Now()
 	_, err := s.stopAndCheckCoreExit(process)
+	InvalidateStudioEvents()
 	pid, exit := process.LifecycleState()
 	event := xray.LifecycleEvent{
 		Event: "stopped", Origin: string(origin), Reason: "stop_requested", OldPID: pid,

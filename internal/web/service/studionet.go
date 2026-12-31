@@ -484,7 +484,7 @@ func (p profile) studioItems(db *gorm.DB, rows []model.Inbound, running bool) ([
 	return items, nil
 }
 
-func studioRead(db *gorm.DB, owner int, running bool, now time.Time) (studioView, profile, error) {
+func studioInventory(db *gorm.DB, owner int, running bool, now time.Time) (studioView, profile, error) {
 	var inst model.StudioInstance
 	var v studioView
 	p, e := getProfile(db, owner)
@@ -508,6 +508,13 @@ func studioRead(db *gorm.DB, owner int, running bool, now time.Time) (studioView
 	if e == nil && len(p.Lines) != count {
 		e = saveProfile(db, owner, p)
 	}
+	return v, p, e
+}
+
+// Only the panel needs every grant, its copy status and its assigned ports.
+// A feed already has its authenticated grant and reads just its own access rows.
+func studioRead(db *gorm.DB, owner int, running bool, now time.Time) (studioView, profile, error) {
+	v, p, e := studioInventory(db, owner, running, now)
 	if e == nil {
 		e = db.Where("owner = ?", owner).Order("name").Find(&v.Grants).Error
 		for i, g := range v.Grants {
@@ -593,6 +600,7 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 		return v, errStudio
 	}
 	running := new(XrayService).IsXrayRunning()
+	var retireWatch bool
 	var plan accessPlan
 	defer plan.rollback()
 	err := studioDB().Transaction(func(db *gorm.DB) error {
@@ -728,6 +736,7 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 			default:
 				token = p.newLink(&g)
 			}
+			retireWatch = r.Action == "revoke" || r.Action == "rotate" || !g.Enabled
 			if r.Action != "revoke" {
 				e = db.Save(&g).Error
 			}
@@ -765,6 +774,17 @@ func StudioAdmin(owner int, r StudioRequest) (studioView, error) {
 		return studioView{}, errStudio
 	}
 	plan.commit()
+	// Revoke synchronously under studioLock. A quick re-enable must never
+	// preserve an old socket, even inside the change coalescing window.
+	if retireWatch {
+		revokeStudioGrant(r.ID)
+	}
+	switch r.Action {
+	case "assign", "rename":
+		dirtyStudioFeeds(owner, r.ID)
+	case "entry", "saveServer", "policy":
+		dirtyStudioFeeds(owner, "")
+	}
 	if r.Action == "check" || r.Action == "all" {
 		found := false
 		for _, n := range v.Nodes {
@@ -808,7 +828,7 @@ func studioSubscriptionRows(db *gorm.DB, v studioView, g model.StudioGrant, opts
 			return nil, e
 		}
 		for _, id := range others {
-			other, _, e := studioRead(db, id, v.Running, time.Now())
+			other, _, e := studioInventory(db, id, v.Running, time.Now())
 			if e != nil {
 				return nil, e
 			}
@@ -888,18 +908,55 @@ func StudioSnapshotFor(token string, running bool, protocols string) (any, error
 }
 
 func StudioSnapshotWithFeatures(token string, running bool, protocols, features string) (any, error) {
-	includeSS := slices.ContainsFunc(strings.Split(protocols, ","), func(s string) bool { return strings.EqualFold(strings.TrimSpace(s), "ss") })
-	if len(token) != 52 {
-		return nil, ErrStudioAuth
+	key, err := studioFeedIdentity(token, protocols, features)
+	if err != nil {
+		return nil, err
 	}
 	studioLock.Lock()
 	defer studioLock.Unlock()
-	var result any
+	view, err := key.snapshotLocked(running)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"schema_version": 1, "server_id": view.server,
+		"subscription_name": view.name, "server_name": view.name,
+		"generated_at": view.now, "expires_at": view.now.Add(30 * time.Minute),
+		"complete": true, "revision": view.revision, "nodes": view.nodes,
+	}, nil
+}
+
+// Both transports must hash the exact same credential-bearing rows. Only
+// the digest and negotiated flags survive the handshake, never the Bearer.
+type studioFeedKey struct {
+	hash        string
+	ss, dynamic bool
+}
+
+func studioFeedIdentity(token, protocols, features string) (studioFeedKey, error) {
+	if len(token) != 52 {
+		return studioFeedKey{}, ErrStudioAuth
+	}
+	ss := slices.ContainsFunc(strings.Split(protocols, ","), func(s string) bool { return strings.EqualFold(strings.TrimSpace(s), "ss") })
+	return studioFeedKey{hash: digest(token), ss: ss, dynamic: features == "dynamic-ip-v1"}, nil
+}
+
+type studioFeedSnapshot struct {
+	server, name, revision string
+	owner                  int
+	grant                  string
+	legacy                 bool
+	now                    time.Time
+	nodes                  []studioRow
+}
+
+func (key studioFeedKey) snapshotLocked(running bool) (studioFeedSnapshot, error) {
+	var result studioFeedSnapshot
 	var plan accessPlan
 	defer plan.rollback()
 	e := studioDB().Transaction(func(db *gorm.DB) error {
 		var g model.StudioGrant
-		err := db.Clauses(clause.Locking{Strength: "SHARE"}).Where("digest = ? AND enabled = ?", digest(token), true).First(&g).Error
+		err := db.Clauses(clause.Locking{Strength: "SHARE"}).Where("digest = ? AND enabled = ?", key.hash, true).First(&g).Error
 		if database.IsNotFound(err) {
 			return ErrStudioAuth
 		}
@@ -907,24 +964,22 @@ func StudioSnapshotWithFeatures(token string, running bool, protocols, features 
 			return err
 		}
 		now := time.Now().UTC().Truncate(time.Second)
-		v, _, err := studioRead(db, g.Owner, running, now)
+		v, _, err := studioInventory(db, g.Owner, running, now)
 		if err != nil || !studioHost(v.Entry) {
 			return errStudio
 		}
-		nodes, err := studioSubscriptionRows(db, v, g, studioFeedOptions{includeSS: includeSS, includeDynamic: features == "dynamic-ip-v1", withCredentials: true, plan: &plan})
+		nodes, err := studioSubscriptionRows(db, v, g, studioFeedOptions{includeSS: key.ss, includeDynamic: key.dynamic, withCredentials: true, plan: &plan})
 		if err != nil {
 			return err
 		}
 		if g.Scope != "server" {
 			v.Server = g.ID
 		}
-		b, _ := json.Marshal([]any{g.Name, nodes})
-		result = map[string]any{
-			"schema_version": 1, "server_id": v.Server,
-			"subscription_name": g.Name, "server_name": g.Name, // v1.0.10 reads server_name.
-			"generated_at": now, "expires_at": now.Add(30 * time.Minute),
-			"complete": true, "revision": digest(string(b)), "nodes": nodes,
+		b, err := json.Marshal([]any{g.Name, nodes})
+		if err != nil {
+			return err
 		}
+		result = studioFeedSnapshot{server: v.Server, name: g.Name, revision: digest(string(b)), owner: g.Owner, grant: g.ID, legacy: g.Scope == "server", now: now, nodes: nodes}
 		return nil
 	})
 	if e == nil {

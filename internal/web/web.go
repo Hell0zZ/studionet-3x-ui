@@ -226,7 +226,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	engine.Use(controller.CaptureInboundPeerExportWriter(basePath))
 	// The bundles are served below from a gzip copy made once per file: compressing them
 	// per request lets every stalled download pin its own compressor until WriteTimeout.
-	engine.Use(gzip.Gzip(gzip.DefaultCompression, gzip.WithExcludedPaths([]string{assetsBasePath})))
+	engine.Use(gzip.Gzip(gzip.DefaultCompression, gzip.WithExcludedPaths([]string{assetsBasePath, strings.TrimSuffix(basePath, "/") + controller.StudioEventsPath})))
 
 	store := cookie.NewStore(secret)
 	// Configure default session cookie options, including expiration (MaxAge)
@@ -278,6 +278,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 
 	g := engine.Group(basePath)
 	g.GET("/studionet/v1/nodes", controller.StudioFeed)
+	g.GET(controller.StudioEventsPath, controller.StudioEvents(s.ctx))
 	g.POST("/studionet/v1/nodes/ip", controller.StudioDynamic)
 	g.GET("/manifest.webmanifest", controller.ServePWAManifest)
 	g.GET("/pwa-register.js", controller.ServePWARegister)
@@ -700,6 +701,7 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 
 	// Wire xray crash callback BEFORE startTask so it's ready
 	xray.OnCrash = func(err error) {
+		service.InvalidateStudioEvents()
 		if s.bus != nil {
 			s.bus.Publish(eventbus.Event{
 				Type: eventbus.EventXrayCrash,

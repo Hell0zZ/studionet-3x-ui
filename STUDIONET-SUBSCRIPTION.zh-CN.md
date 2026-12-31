@@ -45,6 +45,24 @@
 - SS 的 `connection` 包含 `server`、`port`、`protocol="ss"`、`transport="tcp"`、`cipher="aes-128-gcm"`、`password`（26 位大写 Base32，字符为 A–Z 和 2–7）和 `udp=false`。其中 password 只用于 SS 入站。不下发上游代理凭据、UUID、REALITY 参数或 flow。禁止将完整快照、密码和订阅链接写入日志。
 - 管理员预览同时展示两种节点，省略所有连接凭据。每次按实际返回的节点计算 revision。旧版插件在仅有 SS 节点时收到完整空数组。
 
+## 实时变更通知（可选，配合手机管理 v1.3.0）
+
+每份订阅只开一个连接。移除原链接的 `#token=...`，保留面板基础路径，再追加 `/events`。HTTP 对应 ws，HTTPS 对应 wss。使用原 Bearer 和与 GET 相同的两个协商头，不需要面板 Cookie、另一个授权或新的端口。明文 ws 与 HTTP 都无法保护令牌，公网建议用 wss 并校验证书。
+
+```http
+GET /<面板基础路径>/studionet/v1/nodes/events HTTP/1.1
+Authorization: Bearer <订阅令牌>
+X-StudioNet-Protocols: vless,ss
+X-StudioNet-Features: dynamic-ip-v1
+```
+
+- 使用标准 WebSocket 握手。不带查询参数，不将令牌写进地址或日志。若经反向代理，应透传 Upgrade、Connection、Authorization 和上述协商头；空闲超时须大于 60 秒，建议 150 秒。
+- 握手成功后的第一帧是 `{"type":"ready","server_id":"<授权UUID>","revision":"<64位小写十六进制>"}`。同一订阅及协商头的 revision 与 GET 完整快照一致。首次连接、重连时没有有效快照或版本不一致就拉取 GET；来源 ID 变化须人工确认。
+- 发生影响该订阅的变更后发送 `{"type":"changed","server_id":"<授权UUID>","revision":"<新版本>"}`。短时间多次变化可合并为最新版本。消息仅用于触发原 GET，不含节点、凭据或诊断明细。拉取期间若又收到不同的版本，完成后再对齐一次。
+- 停用、删除订阅或重置链接，旧连接收到 `{"type":"revoked","server_id":"<授权UUID>"}` 后关闭；旧令牌失效时握手返回 401。客户端立即阻断该订阅，保留设备绑定，不影响其他订阅。普通断连不等于撤权；429（每份授权最多 16 个连接、单进程最多 256 个）、503 或网络错误时退避重连。旧服务端无此路由时保留原定时和手动同步。
+- 服务端每 60 秒发一次 WebSocket Ping，客户端自动 Pong，不发应用层心跳或命令。空闲无数据库轮询，不发起后台线路检测；质量结果到期仅触发本地一次性重算。通知不能续期，仍按原 30 分钟有效期提前拉取，过期仍阻断。
+- 通知覆盖本进程处理的已提交变更和已知状态，不监视外部数据库写入或供应商静默换 IP。程序重启后由重新握手和 GET 对齐。
+
 ## 软路由展示约定
 
 面板直接下发订阅名称，不再拼接服务器名称。StudioNet 手机管理 v1.0.11 起优先读取顶层 `subscription_name`，缺失时读取 `server_name`，再回退到本地来源名或域名。服务端将这两个字段设为相同的订阅名称，以兼容 v1.0.10。

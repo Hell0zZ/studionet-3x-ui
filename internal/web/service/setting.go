@@ -477,6 +477,7 @@ func (s *SettingService) saveSetting(key string, value string) error {
 			return errRelayPending
 		}
 		defer InvalidateSettingKey(key)
+		defer InvalidateStudioEvents()
 		return database.GetDB().Transaction(func(tx *gorm.DB) error {
 			if err := validateStudioTemplate(tx, value); err != nil {
 				return err

@@ -42,5 +42,6 @@ func RoyalQualityEnabled(owner int, enabled *bool) (bool, error) {
 		}
 		royalPreviews.Unlock()
 	}
+	dirtyStudioFeeds(owner, "")
 	return *enabled, nil
 }
