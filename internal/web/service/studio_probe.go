@@ -105,9 +105,13 @@ func probeRead(ctx context.Context, c *http.Client, url string, body []byte) ([]
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
-		return nil, errStudio
+		return nil, probeHTTPStatus(res.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(res.Body, 65536))
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 65537))
+	if err != nil || len(raw) > 65536 {
+		return nil, errProbeBody
+	}
+	return raw, nil
 }
 func observedResolver(q *dns.Msg, raw []byte) (string, string) {
 	var a dns.Msg
@@ -159,7 +163,8 @@ func observedResolver(q *dns.Msg, raw []byte) (string, string) {
 	return addr, country
 }
 func liveProbeClient(ctx context.Context, n studioItem) (*http.Client, func(), error) {
-	port, closeBridge, err := studioProbeBridge(ctx, n.ID)
+	link := new(bridgeTransport)
+	port, closeBridge, err := openStudioProbeBridge(ctx, n.ID, func() { link.failed.Store(true) })
 	if err != nil {
 		return nil, nil, err
 	}
@@ -169,20 +174,21 @@ func liveProbeClient(ctx context.Context, n studioItem) (*http.Client, func(), e
 		closeBridge()
 		return nil, nil, err
 	}
+	link.RoundTripper = c.Transport
+	c.Transport = link
 	return c, func() { closeClient(); closeBridge() }, nil
 }
 
 func measureStudio(ctx context.Context, n studioItem) (o Observation) {
 	start := time.Now()
 	o.Fingerprint = n.fp
-	o.Failure = "入口握手或出口检测失败"
 	defer func() {
 		o.Checked = time.Now().UTC().Format(time.RFC3339)
 		o.Millis = int(time.Since(start).Milliseconds())
 	}()
 	c, closeClient, e := liveProbeClient(ctx, n)
 	if e != nil {
-		o.Failure = "本机检测通道不可用"
+		o.Failure = probeSetupMessage(e)
 		return
 	}
 	defer closeClient()
@@ -210,11 +216,12 @@ func probeExit(ctx context.Context, c *http.Client, remoteDNS bool) (string, err
 func probeEndpoints(ctx context.Context, c *http.Client, n studioItem, o *Observation) Observation {
 	ip, err := probeExit(ctx, c, n.remoteDNS)
 	if err != nil {
+		o.Failure = probeMessage(err, false)
 		return *o
 	}
 	o.IP = ip
 	if o.IP == "" {
-		o.Failure = "未获取到出口 IP"
+		o.Failure = invalidProbeIP
 		return *o
 	}
 	if n.remoteDNS {
@@ -228,9 +235,9 @@ func probeEndpoints(ctx context.Context, c *http.Client, n studioItem, o *Observ
 	q.SetQuestion(host, dns.TypeTXT)
 	wire, _ := q.Pack()
 	o.Evidence = host
-	o.Failure = "DoH 查询失败"
 	raw, e := probeRead(ctx, c, "https://"+providers[n.DNS.Provider]+"/dns-query", wire)
 	if e != nil {
+		o.Failure = probeMessage(e, true)
 		return *o
 	}
 	o.Resolver, o.ResolverCountry = observedResolver(q, raw)
@@ -344,6 +351,7 @@ func StudioSweep(ctx context.Context) {
 					return
 				}
 				o := retryStudioProbe(ctx, n, measureStudio)
+				o.Failure = refineProbeFailure(ctx, owner, n, o.Failure)
 				if ctx.Err() == nil || o.ResolverCountry == "CN" {
 					storeObservation(owner, n, o)
 				}

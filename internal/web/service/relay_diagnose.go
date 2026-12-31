@@ -89,6 +89,9 @@ func (r RelayDiagnosis) Run(ctx context.Context, owner int) (RelayMeasurement, e
 	defer cancel()
 	client, closeClient, err := diagnosisClient(ctx, owner, n)
 	if err != nil {
+		if n.canProbe() {
+			return empty, errors.New(probeSetupMessage(err))
+		}
 		return empty, errDiagnosisUnavailable
 	}
 	defer closeClient()
@@ -102,8 +105,11 @@ func (r RelayDiagnosis) measure(ctx context.Context, owner int, n studioItem, c 
 		start := time.Now()
 		ip, err := probeExit(ctx, c, n.remoteDNS)
 		elapsed := time.Since(start)
-		if err != nil || ip == "" {
-			return result, errors.New("延迟检测失败，请检查出口连接")
+		if err != nil {
+			return result, errors.New(refineProbeFailure(ctx, owner, n, probeMessage(err, false)))
+		}
+		if ip == "" {
+			return result, errors.New(invalidProbeIP)
 		}
 		current, err := r.target(owner)
 		if err != nil || current.fp != n.fp || current.Enabled != n.Enabled || current.IP != n.IP {
@@ -123,20 +129,24 @@ func (r RelayDiagnosis) measure(ctx context.Context, owner int, n studioItem, c 
 		attempt, cancel := context.WithTimeout(ctx, 7500*time.Millisecond)
 		defer cancel()
 		start := time.Now()
-		o := probeEndpoints(attempt, c, item, &Observation{Fingerprint: item.fp, Failure: "出口检测失败"})
+		o := probeEndpoints(attempt, c, item, &Observation{Fingerprint: item.fp})
 		o.Checked = time.Now().UTC().Format(time.RFC3339)
 		o.Millis = int(time.Since(start).Milliseconds())
 		return o
 	})
+	o.Failure = refineProbeFailure(ctx, owner, n, o.Failure)
 	if ctx.Err() != nil && o.ResolverCountry != "CN" {
-		return result, errors.New("DNS 检测超时，请重试")
+		if o.Failure != "" {
+			return result, errors.New(o.Failure)
+		}
+		return result, errors.New("检测中断，请重试")
 	}
 	if storeObservation(owner, n, o) != nil {
 		return result, errDiagnosisChanged
 	}
 	if o.Resolver == "" {
-		if o.Failure == dnsRegionUnverified {
-			return result, errors.New(dnsRegionUnverified)
+		if o.Failure != "" {
+			return result, errors.New(o.Failure)
 		}
 		return result, errors.New("未测到 DNS 地区，请检查代理后重试")
 	}

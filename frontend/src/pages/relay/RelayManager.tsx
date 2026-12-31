@@ -59,8 +59,52 @@ const names: Record<string, string> = {
 };
 const dnsRetry = 'DNS 地区检测失败，点击重试';
 
-function unverifiedDNS(message?: string) {
-  return message === dnsRetry || message === '递归解析器待核验';
+const dnsMismatch = 'DNS 解析器国家与所选国家不同';
+
+// Keep the API's short diagnostic categories, never arbitrary upstream errors,
+// proxy addresses or credentials. Only allow the numeric HTTP status to vary.
+const diagnostics = new Set([
+  '节点入口连接失败',
+  '住宅代理连接失败',
+  '住宅代理认证失败',
+  '住宅代理拒绝连接',
+  '测试网站访问失败',
+  '测试网站未返回有效出口 IP',
+  '测试网站证书验证失败',
+  '测试网站响应中断',
+  'DNS 查询失败',
+  'DNS 查询超时',
+  '出口检测超时，未定位原因',
+  '出口连接中断，未定位原因',
+  '节点链路检测失败，代理复测正常',
+  '检测中断，请重试',
+  '出口检测失败，未定位原因',
+  dnsRetry,
+  dnsMismatch,
+  'DNS 检测超时，请重试',
+  '未测到 DNS 地区，请检查代理后重试',
+  '延迟测试超时',
+  '延迟检测失败，请检查出口连接',
+  '节点状态或会话已变化，请刷新后重试',
+  '正在检测，请稍后再试',
+  '节点当前不可检测',
+  '入站、DNS 或路由配置异常',
+  // Previously stored observations.
+  '入口握手或出口检测失败',
+  '本机检测通道不可用',
+  '未获取到出口 IP',
+  'DoH 查询失败',
+]);
+
+function diagnosticText(message?: string) {
+  if (!message) return '';
+  if (message === '递归解析器待核验') return dnsRetry;
+  if (
+    diagnostics.has(message) ||
+    /^(测试网站访问失败|DNS 查询失败)（HTTP [1-5]\d{2}）$/.test(message)
+  )
+    return message;
+  return '检测失败，未定位原因';
 }
 
 // Local state is scoped to one exit and session. A late response for a replaced
@@ -81,25 +125,33 @@ function RelayDiagnostics({
   const [pending, setPending] = useState<'dns' | 'latency'>();
   const [sample, setSample] = useState<{ ip?: string; ms: number }>();
   const delay = sample?.ip === info?.exit_ip ? sample?.ms : undefined;
-  const [failure, setFailure] = useState('');
+  const [failure, setFailure] = useState<{
+    kind: 'dns' | 'latency';
+    text: string;
+    checkedAt?: string;
+  }>();
   const [previousIP, setPreviousIP] = useState(info?.exit_ip);
   if (previousIP !== info?.exit_ip) {
     setPreviousIP(info?.exit_ip);
     if (sample?.ip !== info?.exit_ip) setSample(undefined);
-    setFailure('');
+    setFailure(undefined);
   }
   const region = info?.ResolverCountry || info?.resolver_country;
   const locked = disabled || !!pending;
   const checkingDNS = pending === 'dns' || info?.Checking;
-  const retryDNS = unverifiedDNS(info?.Failure);
+  const saved = diagnosticText(info?.Failure);
+  const retryDNS = saved === dnsRetry;
   const dnsStatus = region ? countryName(region) : info?.checked_at ? '未知' : '未检测';
   // Use the latest snapshot for saved DNS results, including after a batch retry.
   const duplicate =
-    unverifiedDNS(failure) || (retryDNS && failure === '未测到 DNS 地区，请检查代理后重试');
+    failure?.kind === 'dns' &&
+    (failure.checkedAt !== info?.checked_at ||
+      failure.text === saved ||
+      (retryDNS && failure.text === '未测到 DNS 地区，请检查代理后重试'));
   const hint = row.enabled ? '' : '仅测试当前代理，不会启用节点。检测会消耗代理流量。';
   async function run(kind: 'dns' | 'latency') {
     if (locked) return;
-    setFailure('');
+    setFailure(undefined);
     if (kind === 'dns' && !row.royal_session) {
       check();
       return;
@@ -107,6 +159,7 @@ function RelayDiagnostics({
     setPending(kind);
     if (kind === 'latency') setSample(undefined);
     const label = kind === 'dns' ? 'DNS 检测' : '延迟测试';
+    const fail = (text: string) => setFailure({ kind, text, checkedAt: info?.checked_at });
     try {
       const response = await HttpUtil.post<{ millis?: number; exit_ip?: string }>(
         endpoint + '/diagnose',
@@ -114,17 +167,16 @@ function RelayDiagnostics({
         { silent: true, timeout: kind === 'dns' ? 35_000 : 15_000 },
       );
       const ms = response.obj?.millis;
-      if (!response.success) setFailure(response.msg || label + '失败，请重试。');
+      if (!response.success) fail(diagnosticText(response.msg) || label + '失败，请重试。');
       else if (kind === 'latency') {
-        if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0)
-          setFailure('未测得延迟，请重试。');
+        if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) fail('未测得延迟，请重试。');
         else {
           setSample({ ip: response.obj?.exit_ip || info?.exit_ip, ms });
           if (response.obj?.exit_ip) await refresh();
         }
       }
     } catch {
-      setFailure(label + '中断，请重试。');
+      fail(label + '中断，请重试。');
     } finally {
       // A DNS check can change the server-side pause state even on timeout.
       if (kind === 'dns') await refresh();
@@ -169,8 +221,8 @@ function RelayDiagnostics({
         </button>
       </div>
       {failure && !duplicate && (
-        <Typography.Text type="danger" role="status">
-          {failure}
+        <Typography.Text type="warning" role="status">
+          {failure.text}
         </Typography.Text>
       )}
     </>
@@ -239,6 +291,7 @@ export default function RelayManager({ qualitySetting }: { qualitySetting: Quali
           ...measured,
           royal_expires_at: undefined,
           checked_at: '',
+          Failure: '',
           Resolver: '',
           ResolverCountry: '',
           resolver_country: '',
@@ -701,14 +754,20 @@ export default function RelayManager({ qualitySetting }: { qualitySetting: Quali
           },
           {
             title: '运行与检测',
+            minWidth: 150,
             render: (_, r) => {
               const n = checks.get(r.node_id);
               if (checkError || (!n && r.node_id)) return <Tag>状态未确认</Tag>;
               if (!n) return '—';
+              const failure = diagnosticText(n.Failure);
+              const reason = failure && failure !== dnsRetry && failure !== dnsMismatch && (
+                <Typography.Text type="warning">{failure}</Typography.Text>
+              );
               if (n.health === 'paused')
                 return (
                   <div className="rl-result">
                     <Tag color="red">已暂停 · 中国大陆 DNS</Tag>
+                    {!n.Checking && reason}
                     <Typography.Text type="secondary">
                       {n.paused_at && new Date(n.paused_at).toLocaleString()}{' '}
                       {r.protocol === 'socks5h'
@@ -730,12 +789,18 @@ export default function RelayManager({ qualitySetting }: { qualitySetting: Quali
                   <div className="rl-result">
                     <Tag color="red">配置异常</Tag>
                     <Typography.Text type="danger">
-                      {n.Failure || '请检查入站和路由配置'}
+                      {failure || '请检查入站和路由配置'}
                     </Typography.Text>
                   </div>
                 );
-              if (n.health !== 'ready') return <Tag>{health[n.health] || '不可用'}</Tag>;
-              if (!n.checked_at)
+              if (n.health !== 'ready')
+                return (
+                  <div className="rl-result">
+                    <Tag>{health[n.health] || '不可用'}</Tag>
+                    {n.health === 'disabled' && reason}
+                  </div>
+                );
+              if (!n.checked_at && !failure)
                 return (
                   <Tag>
                     {r.royal_session && n.exit_ip
@@ -747,28 +812,34 @@ export default function RelayManager({ qualitySetting }: { qualitySetting: Quali
                 );
               const region = n.ResolverCountry || n.resolver_country;
               const mismatch =
-                r.protocol !== 'socks5h' && region && r.country && region !== r.country;
+                r.protocol !== 'socks5h' &&
+                (!failure || failure === dnsMismatch) &&
+                region &&
+                r.country &&
+                region !== r.country;
               return (
                 <div className="rl-result">
                   <span>
-                    <Tag color={mismatch || n.Failure ? 'orange' : 'green'}>
+                    <Tag color={mismatch || failure ? 'orange' : 'green'}>
                       {mismatch
                         ? 'DNS 国家不符'
-                        : n.Failure
-                          ? '检测异常'
+                        : failure
+                          ? '已启用 · 检测异常'
                           : r.protocol === 'socks5h'
                             ? '出口正常'
                             : '正常'}
                     </Tag>
                   </span>
-                  {(mismatch || (n.Failure && !unverifiedDNS(n.Failure))) && (
-                    <Typography.Text type="warning">
-                      {mismatch ? '仅提醒，未停用' : n.Failure}
+                  {mismatch ? (
+                    <Typography.Text type="warning">仅提醒，未停用</Typography.Text>
+                  ) : (
+                    reason
+                  )}
+                  {n.checked_at && (
+                    <Typography.Text type="secondary">
+                      {new Date(n.checked_at).toLocaleString()}
                     </Typography.Text>
                   )}
-                  <Typography.Text type="secondary">
-                    {new Date(n.checked_at).toLocaleString()}
-                  </Typography.Text>
                 </div>
               );
             },

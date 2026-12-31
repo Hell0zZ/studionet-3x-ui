@@ -1,4 +1,4 @@
-import { CheckCircleFilled, CloseCircleFilled } from '@ant-design/icons';
+import { CheckCircleFilled, CloseCircleFilled, ExclamationCircleFilled } from '@ant-design/icons';
 import { Button, Descriptions, Modal, Space, Tag, Typography } from 'antd';
 import { useState, type ReactNode } from 'react';
 import { useRoyalClock } from './useRoyalClock';
@@ -133,6 +133,17 @@ function Section({ title, values }: { title: string; values: Fields }) {
   return <Descriptions bordered size="small" column={1} title={title} items={items} />;
 }
 
+// The one-minute lifetime of a failed lookup is not a quality verdict.
+// Keep the last outcome visible without echoing raw service errors.
+function lookupFailure(reasons: string[]) {
+  if (reasons?.some((reason) => /限制查询|查询受限|限流/.test(reason)))
+    return { label: '查询受限', reason: '质量服务限制查询，请稍后再测。' };
+  const reason = reasons?.find(
+    (text) => text === '本次出口测量失败，上次 IP 未复核' || text === '未获取到有效的公网 IPv4',
+  );
+  return { label: '查询失败', reason: reason || '质量服务暂时不可用' };
+}
+
 type QualityProps = {
   ip: string;
   source?: QualitySource;
@@ -164,40 +175,47 @@ export function RoyalQuality({
   const checked = Date.parse(report?.checked_at ?? '');
   const expires = Date.parse(report?.expires_at ?? '');
   const deadline = Math.min(expires, sessionExpiry ?? Infinity) - serverOffset;
-  const now = useRoyalClock(deadline);
+  const unavailable = report?.unavailable ? lookupFailure(report.reasons) : undefined;
+  const now = useRoyalClock(unavailable ? NaN : deadline);
   if (!quality && !invalid && compact)
     return <Typography.Text type="secondary">质量待测</Typography.Text>;
 
-  const expired = now >= deadline;
   const checkedTime = Number.isFinite(checked) && '查询时间 ' + new Date(checked).toLocaleString();
-  const uncertain =
-    !report ||
-    report.unavailable ||
-    !(expires > checked) ||
-    !Number.isFinite(deadline) ||
-    typeof report.passed !== 'boolean';
-  const passed = !expired && !uncertain && report?.passed === true;
-  const failure = !expired && !uncertain && report?.passed === false;
-  const label = expired
-    ? '质量已过期'
-    : uncertain
-      ? '质量未知'
-      : passed
-        ? '质量通过'
-        : '质量未通过';
+  const valid =
+    !unavailable &&
+    expires > checked &&
+    Number.isFinite(deadline) &&
+    typeof report?.passed === 'boolean';
+  const expired = valid && now >= deadline;
+  const current = valid && !expired ? report : undefined;
+  const failure = current?.passed === false;
+  const label =
+    unavailable?.label ??
+    (expired ? '质量已过期' : !current ? '质量未知' : current.passed ? '质量通过' : '质量未通过');
   const reason =
     invalid ||
+    unavailable?.reason ||
     (mismatch
       ? '出口国家已变化，请重新检测。'
       : quality && !report
         ? '出口 IP 已变化，请重新检测。'
         : expired
           ? '会话或质量报告已过期，请重新检测。'
-          : report?.reasons?.join(' · ') || (uncertain ? '无法确认 IP 质量，请稍后重试。' : ''));
+          : current
+            ? current.reasons?.join(' · ')
+            : '无法确认 IP 质量，请稍后重试。');
   const tag = (
     <Tag
-      color={passed ? 'success' : 'error'}
-      icon={passed ? <CheckCircleFilled aria-hidden /> : <CloseCircleFilled aria-hidden />}
+      color={!current ? 'warning' : failure ? 'error' : 'success'}
+      icon={
+        !current ? (
+          <ExclamationCircleFilled aria-hidden />
+        ) : failure ? (
+          <CloseCircleFilled aria-hidden />
+        ) : (
+          <CheckCircleFilled aria-hidden />
+        )
+      }
     >
       {label}
     </Tag>
@@ -206,8 +224,8 @@ export function RoyalQuality({
     <div className="rl-quality">
       <Space size={6} wrap>
         {tag}
-        {report?.fraud_score != null && (
-          <Typography.Text>风险分 {report.fraud_score}</Typography.Text>
+        {current?.fraud_score != null && (
+          <Typography.Text>风险分 {current.fraud_score}</Typography.Text>
         )}
         {ip && (
           <Button
@@ -246,25 +264,28 @@ export function RoyalQuality({
           {source?.criteria && (
             <Typography.Text type="secondary">{source.criteria}</Typography.Text>
           )}
-          {report && (
+          {current && (
             <div className="rl-quality-tables">
               <Section
                 title="地理与网络"
                 values={{
-                  Country: report.country_name || report.country_code,
-                  City: report.city_name,
-                  所属网络: report.as,
-                  'Usage Type': report.usage_type,
-                  'AS Usage Type': report.as_usage_type,
-                  ...report.geo,
+                  Country: current.country_name || current.country_code,
+                  City: current.city_name,
+                  所属网络: current.as,
+                  'Usage Type': current.usage_type,
+                  'AS Usage Type': current.as_usage_type,
+                  ...current.geo,
                 }}
               />
               <div className="rl-quality-risk">
                 <Section
                   title="代理与风险"
-                  values={{ 'Fraud Score': report.fraud_score, ...report.proxy }}
+                  values={{ 'Fraud Score': current.fraud_score, ...current.proxy }}
                 />
-                <Section title="代理标记" values={{ is_proxy: report.is_proxy, ...report.flags }} />
+                <Section
+                  title="代理标记"
+                  values={{ is_proxy: current.is_proxy, ...current.flags }}
+                />
               </div>
             </div>
           )}

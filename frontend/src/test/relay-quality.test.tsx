@@ -216,7 +216,8 @@ it('rejects stale or inconclusive results and expires the two valid reports by s
     fireEvent.click(screen.getByText('节点管理'));
   });
   expect(screen.getAllByText('质量通过')).toHaveLength(2);
-  expect(screen.getAllByText('质量未知')).toHaveLength(5);
+  expect(screen.getAllByText('质量未知')).toHaveLength(4);
+  expect(screen.getByText('查询失败')).toBeTruthy();
   expect(screen.getByText('质量待测')).toBeTruthy();
   await act(async () => {
     await vi.advanceTimersByTimeAsync(1000);
@@ -232,6 +233,55 @@ it('rejects stale or inconclusive results and expires the two valid reports by s
   expect(post).toHaveBeenCalledTimes(1);
   expect(get).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  ['暂时限制查询，请稍后再测', '查询受限', '质量服务限制查询，请稍后再测。'],
+  ['未核实数据', '查询失败', '质量服务暂时不可用'],
+])(
+  'keeps %s distinct from an expired verdict across a refresh without polling',
+  async (failure, label, reason) => {
+    // Even contradictory stale fields must not produce a green verdict or score.
+    const quality = {
+      ...report,
+      unavailable: true,
+      reasons: [failure + ' private-error-detail'],
+      expires_at: new Date(serverTime + 60_000).toISOString(),
+    };
+    const snapshot = { ...status, Nodes: [{ ...node, quality }] };
+    const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [row]));
+    const post = vi
+      .spyOn(HttpUtil, 'post')
+      .mockResolvedValueOnce(new Msg(true, '', snapshot))
+      .mockResolvedValueOnce(new Msg(true, '', { ...snapshot, server_time: serverTime + 61_000 }));
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(serverTime);
+    renderWithProviders(<RelayPage />);
+    await act(async () => {
+      fireEvent.click(screen.getByText('节点管理'));
+    });
+    expect(screen.getByText(label)).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(61_000);
+    });
+    expect(screen.getByText(label)).toBeTruthy();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^刷\s*新$/ }));
+    });
+    expect(screen.getByText(label)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '查看 ' + ip + ' 质量详情' }));
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByText(label)).toBeTruthy();
+    expect(dialog.getByText(reason)).toBeTruthy();
+    expect(dialog.getByText(/查询时间/)).toBeTruthy();
+    expect(
+      screen.queryByText(/质量已过期|质量未通过|质量通过|风险分|重新生成|private-error-detail/),
+    ).toBeNull();
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenCalledTimes(2);
+  },
+);
 
 it('clears old quality when a latency check observes a different dynamic exit', async () => {
   const changed = { ...node, exit_ip: '192.0.2.72', quality: undefined };
@@ -297,7 +347,7 @@ it('reports a successful session change separately from quality failure even if 
   fireEvent.click(screen.getByText('检测并更换IP'));
   await screen.findByText('质量服务暂时不可用');
   expect(screen.queryByText('质量通过')).toBeNull();
-  expect(screen.getAllByText('质量未知')).toHaveLength(2);
+  expect(screen.getAllByText('查询失败')).toHaveLength(2);
   expect(screen.getByText('IPRoyal · ' + royal_session)).toBeTruthy();
   expect(screen.getByText('实测出口 ' + ip + ' · ' + qualitySource.label + ' ↗')).toBeTruthy();
   expect(screen.queryByText('重新生成')).toBeNull();

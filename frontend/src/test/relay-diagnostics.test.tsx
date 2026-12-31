@@ -64,7 +64,7 @@ it('retries an unverified static DNS result once and keeps the previous warning 
   renderWithProviders(<RelayPage path="/relay#nodes" />);
   const retry = await screen.findByRole('button', { name: dnsRetry });
   expect(screen.queryByText('递归解析器待核验')).toBeNull();
-  expect(screen.getByText('检测异常')).toBeTruthy();
+  expect(screen.getByText('已启用 · 检测异常')).toBeTruthy();
   fireEvent.click(retry);
   fireEvent.click(retry);
   await screen.findByRole('button', { name: /实测 DNS 地区.*马来西亚/ });
@@ -135,6 +135,97 @@ it('keeps pause and exit errors distinct and does not invite retry for a disable
   expect(row(failure.label).queryByText(dnsRetry)).toBeNull();
   const disabled = row(off.label).getByRole('button', { name: 'DNS 地区检测失败' });
   expect(disabled.hasAttribute('disabled')).toBe(true);
+});
+
+it('shows the failed stage without implying downtime or hiding it behind a previous DNS mismatch', async () => {
+  const reasons = [
+    '节点入口连接失败',
+    '住宅代理连接失败',
+    '住宅代理认证失败',
+    '住宅代理拒绝连接',
+    '测试网站访问失败（HTTP 403）',
+    'DNS 查询失败',
+    'DNS 查询失败（HTTP 503）',
+    '出口检测超时，未定位原因',
+    '节点链路检测失败，代理复测正常',
+  ];
+  const nodes = reasons.map((Failure, index) => ({
+    ...fixed,
+    id: index + 1,
+    label: '节点 ' + index,
+    node_id: 'node-' + index,
+    health: 'ready',
+    ResolverCountry: 'TH',
+    checked_at,
+    Failure,
+  }));
+  vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', nodes));
+  const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(status(...nodes));
+  renderWithProviders(<RelayPage path="/relay#nodes" />);
+  await screen.findByText(reasons[0]);
+  for (const node of nodes) {
+    const line = row(node.label);
+    expect(line.getByText(node.Failure)).toBeTruthy();
+    expect(line.getByText('已启用 · 检测异常')).toBeTruthy();
+    expect(line.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+  }
+  expect(screen.queryByText('DNS 国家不符')).toBeNull();
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it('shows the saved DNS failure once after a manual retry without clearing the pause', async () => {
+  const paused = { ...dynamic, enabled: true, health: 'paused', checked_at };
+  const Failure = 'DNS 查询超时';
+  vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [paused]));
+  const post = vi
+    .spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(status(paused))
+    .mockResolvedValueOnce(new Msg(false, Failure))
+    .mockResolvedValueOnce(status({ ...paused, Failure }))
+    .mockResolvedValueOnce(
+      status({
+        ...paused,
+        health: 'ready',
+        checked_at: '2026-12-17T03:14:00Z',
+        ResolverCountry: 'MY',
+      }),
+    );
+  renderWithProviders(<RelayPage path="/relay#nodes" />);
+  fireEvent.click(await screen.findByRole('button', { name: /实测 DNS 地区/ }));
+  await screen.findByText(Failure);
+  expect(screen.getByText('已暂停 · 中国大陆 DNS')).toBeTruthy();
+  expect(screen.getAllByText(Failure)).toHaveLength(1);
+  expect(post).toHaveBeenCalledTimes(3);
+  fireEvent.click(screen.getByText('批量检测'));
+  await screen.findByText('正常');
+  expect(screen.queryByText(Failure)).toBeNull();
+  expect(post).toHaveBeenCalledTimes(4);
+});
+
+it('keeps manual latency and disabled DNS checks legible and never echoes raw errors', async () => {
+  const off = { ...dynamic, health: 'disabled', checked_at, Failure: '测试网站证书验证失败' };
+  const detail = 'private-error-detail';
+  const unsafe = {
+    ...fixed,
+    health: 'ready',
+    checked_at,
+    Failure: 'DNS 查询失败（HTTP 503）' + detail,
+  };
+  vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', [off, fixed]));
+  vi.spyOn(HttpUtil, 'post')
+    .mockResolvedValueOnce(status(off, unsafe))
+    .mockResolvedValueOnce(new Msg(false, '测试网站访问失败（HTTP 429）'))
+    .mockResolvedValueOnce(new Msg(false, '住宅代理连接失败：' + detail));
+  renderWithProviders(<RelayPage path="/relay#nodes" />);
+  await screen.findByText(off.Failure);
+  expect(row(fixed.label).getByText('检测失败，未定位原因')).toBeTruthy();
+  const line = row(off.label);
+  fireEvent.click(line.getByRole('button', { name: '测延迟' }));
+  await line.findByText('测试网站访问失败（HTTP 429）');
+  fireEvent.click(line.getByRole('button', { name: '测延迟' }));
+  await line.findByText('检测失败，未定位原因');
+  expect(screen.queryByText(/private-error-detail/)).toBeNull();
+  expect(line.getByText('已停用')).toBeTruthy();
 });
 
 it('tests the saved IPRoyal session while disabled, refreshes DNS, and times HTTPS separately', async () => {

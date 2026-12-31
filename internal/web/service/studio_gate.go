@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net"
 	"os"
@@ -274,6 +273,10 @@ func prepareStudioGates(cfg *xray.Config) (err error) {
 // Only the panel's authenticated test client uses this temporary local
 // adapter. The public listener stays closed to business traffic during probes.
 func studioProbeBridge(ctx context.Context, id string) (int, func(), error) {
+	return openStudioProbeBridge(ctx, id, nil)
+}
+
+func openStudioProbeBridge(ctx context.Context, id string, failed func()) (int, func(), error) {
 	studioLock.Lock()
 	g := gates[id]
 	if g != nil && g.disabled {
@@ -281,7 +284,7 @@ func studioProbeBridge(ctx context.Context, id string) (int, func(), error) {
 	}
 	studioLock.Unlock()
 	if g == nil {
-		return 0, nil, errors.New("节点检测通道未就绪")
+		return 0, nil, errProbeEntry
 	}
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -300,6 +303,9 @@ func studioProbeBridge(ctx context.Context, id string) (int, func(), error) {
 				defer stop()
 				peer, e := new(net.Dialer).DialContext(ctx, g.network, g.socket)
 				if e != nil {
+					if failed != nil && ctx.Err() == nil {
+						failed()
+					}
 					return
 				}
 				defer peer.Close()
